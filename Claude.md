@@ -7,10 +7,13 @@
 - Code comments in English.
 - Never break the lookahead scheduler pattern: all MIDI events are sent
   with future timestamps; UI rendering must never block scheduling.
-- Current status: milestones 1–4 implemented (multi-track, MIDI clock out,
-  persistence + JSON export/import, gate-length knob, scale selector +
-  Randomize). Hardware timing test passed. Added: Alpha Juno programmer
-  (PG-300-style SysEx faders, docked strip + drawer) — not yet tested on
-  the hardware. Known deferred issue: a minor
-  timing hiccup may occur while controls are being operated during
-  playback — to revisit later.
+- Keep the documentation current with every change: SPEC.md (behaviour and
+  protocol facts), README.md (user-facing features) and this file (status)
+  go in the same commit as the code.
+- Current status: milestones 1–7 implemented (see README). Hardware timing
+  test passed. Synth Programmer (multi-synth rack, profiles in
+  src/synths/): Alpha Juno and Kawai K4/K4r done, microKORG in progress —
+  none tested on hardware yet. Rollback tag before the multi-synth work:
+  `pre-synth-programmer`. Known deferred issue: a minor timing hiccup may
+  occur while controls are being operated during playback — to revisit
+  later.
