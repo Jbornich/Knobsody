@@ -1,6 +1,6 @@
 import type { StepData, TrackState, ScaleType } from './types';
-import { PARAMS, PARAM_BY_KEY, defaultSynthState } from './alphajuno';
-import type { SynthState } from './alphajuno';
+import { PARAMS, PARAM_BY_KEY, SECTIONS, defaultSynthState } from './alphajuno';
+import type { Patch, SynthState } from './alphajuno';
 
 // Full app state serialized for localStorage + JSON export. MIDI ports are
 // stored by NAME (ids are not stable across sessions or replugs); they are
@@ -41,13 +41,8 @@ export function serialize(
     version: VERSION,
     bpm,
     clockPortNames,
-    synth: {
-      portName: synth.portName,
-      channel: synth.channel,
-      values: { ...synth.values },
-      pinned: [...synth.pinned],
-      open: synth.open,
-    },
+    // Deep copy so later edits never mutate an exported snapshot.
+    synth: JSON.parse(JSON.stringify(synth)) as SynthState,
     tracks: tracks.map(t => ({
       name: t.name,
       steps: t.steps.map(s => ({ note: s.note, mode: s.mode })),
@@ -142,15 +137,44 @@ function sanitizeSynth(data: unknown): SynthState {
   st.portName = typeof s.portName === 'string' ? s.portName : null;
   st.channel = clampInt(s.channel, 1, 16, 1);
   st.open = s.open === true;
-  const values = (typeof s.values === 'object' && s.values !== null)
-    ? (s.values as Record<string, unknown>) : {};
-  for (const p of PARAMS) st.values[p.key] = clampInt(values[p.key], 0, p.max, p.def);
+  st.inPortName = typeof s.inPortName === 'string' ? s.inPortName : null;
+  st.values = sanitizeValues(s.values);
   if (Array.isArray(s.pinned)) {
     st.pinned = (s.pinned as unknown[]).filter(
       (k, i, arr): k is string => typeof k === 'string' && PARAM_BY_KEY.has(k) && arr.indexOf(k) === i,
     );
   }
+  if (typeof s.toneName === 'string') st.toneName = s.toneName.slice(0, 24);
+  st.edited = s.edited === true;
+  st.group = s.group === 'T' ? 'T' : 'M';
+  st.bank = clampInt(s.bank, 1, 8, 1);
+  st.number = clampInt(s.number, 1, 8, 1);
+  st.patches = Array.isArray(s.patches)
+    ? (s.patches as unknown[]).map(sanitizePatch).filter((p): p is Patch => p !== null)
+    : [];
+  st.morphA = sanitizePatch(s.morphA);
+  st.morphB = sanitizePatch(s.morphB);
+  st.morph = clampInt(s.morph, 0, 127, 0);
+  if (Array.isArray(s.locks)) {
+    st.locks = (s.locks as unknown[]).filter((k): k is string => typeof k === 'string' && SECTIONS.includes(k));
+  }
   return st;
+}
+
+function sanitizeValues(data: unknown): Record<string, number> {
+  const values = (typeof data === 'object' && data !== null) ? (data as Record<string, unknown>) : {};
+  const out: Record<string, number> = {};
+  for (const p of PARAMS) out[p.key] = clampInt(values[p.key], 0, p.max, p.def);
+  return out;
+}
+
+function sanitizePatch(data: unknown): Patch | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const d = data as Record<string, unknown>;
+  return {
+    name: typeof d.name === 'string' ? d.name.slice(0, 24) : 'PATCH',
+    values: sanitizeValues(d.values),
+  };
 }
 
 function clampInt(v: unknown, lo: number, hi: number, fallback: number): number {

@@ -33,6 +33,13 @@ export class MidiManager {
     return result;
   }
 
+  getInputs(): MIDIInput[] {
+    if (!this.access) return [];
+    const result: MIDIInput[] = [];
+    this.access.inputs.forEach(i => result.push(i));
+    return result;
+  }
+
   getOutputByName(name: string): MIDIOutput | null {
     if (!this.access) return null;
     for (const o of this.access.outputs.values()) {

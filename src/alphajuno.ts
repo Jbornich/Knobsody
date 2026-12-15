@@ -81,18 +81,50 @@ export const PARAM_BY_KEY = new Map(PARAMS.map(p => [p.key, p]));
 // Default set of controls pinned to the always-visible performance strip.
 export const DEFAULT_PINNED = ['p16', 'p17', 'p19', 'p18', 'p24', 'p26', 'p32', 'p34', 'cc1', 'cc5'];
 
+export type ToneGroup = 'T' | 'M';   // PRESET (T-xx) / MEMORY (M-xx), as on the LCD
+
+// A sound stored in Knobsody's own patch library (and the morph slots).
+export interface Patch {
+  name: string;
+  values: Record<string, number>;
+}
+
 export interface SynthState {
   portName: string | null;
+  inPortName: string | null;       // MIDI IN from the synth (optional sync)
   channel: number;                 // 1–16
   values: Record<string, number>;  // param key -> value
   pinned: string[];                // keys shown in the performance strip
   open: boolean;                   // full programmer panel unfolded
+  toneName: string;                // name shown in the display
+  edited: boolean;                 // values changed since the tone was loaded
+  group: ToneGroup;                // program selector state
+  bank: number;                    // 1–8
+  number: number;                  // 1–8
+  patches: Patch[];                // Knobsody patch library
+  morphA: Patch | null;
+  morphB: Patch | null;
+  morph: number;                   // 0 (A) – 127 (B)
+  locks: string[];                 // sections RANDOM/VARY must not touch
 }
 
+export const SECTIONS = [...new Set(PARAMS.map(p => p.section))];
+
 export function defaultSynthState(): SynthState {
+  return {
+    portName: null, inPortName: null, channel: 1,
+    values: initValues(), pinned: [...DEFAULT_PINNED], open: false,
+    toneName: 'INIT', edited: false,
+    group: 'M', bank: 1, number: 1,
+    patches: [], morphA: null, morphB: null, morph: 0,
+    locks: ['CTRL'],
+  };
+}
+
+export function initValues(): Record<string, number> {
   const values: Record<string, number> = {};
   for (const p of PARAMS) values[p.key] = p.def;
-  return { portName: null, channel: 1, values, pinned: [...DEFAULT_PINNED], open: false };
+  return values;
 }
 
 // Build the MIDI bytes for one parameter change.
@@ -103,4 +135,121 @@ export function paramMessage(p: ParamDef, value: number, channel: number): numbe
     return [0xb0 | ch, p.num, Math.min(127, v * (p.ccScale ?? 1))];
   }
   return [0xf0, 0x41, 0x36, ch, 0x23, 0x20, 0x01, p.num & 0x7f, v & 0x7f, 0xf7];
+}
+
+// ── Program change ────────────────────────────────────────────────────────
+
+// UNVERIFIED on hardware: assumes Program Change 0–63 selects MEMORY M-11..M-88
+// and 64–127 PRESET T-11..T-88 (bank-major). Adjust here if the synth disagrees.
+export const GROUP_PC_OFFSET: Record<ToneGroup, number> = { M: 0, T: 64 };
+
+export function programNumber(group: ToneGroup, bank: number, number: number): number {
+  return GROUP_PC_OFFSET[group] + (bank - 1) * 8 + (number - 1);
+}
+
+export function programFromNumber(pc: number): { group: ToneGroup; bank: number; number: number } {
+  const group: ToneGroup = pc >= GROUP_PC_OFFSET.T ? 'T' : 'M';
+  const i = (pc - GROUP_PC_OFFSET[group]) & 63;
+  return { group, bank: Math.floor(i / 8) + 1, number: (i % 8) + 1 };
+}
+
+// ── Incoming SysEx (MIDI IN sync) ─────────────────────────────────────────
+
+// Tone-name character set used by the MKS-50 / Alpha Juno family
+// (6-bit codes). Codes outside the table decode as '?'.
+const NAME_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 -';
+
+export function decodeToneName(bytes: ArrayLike<number>): string {
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += NAME_CHARS[bytes[i]] ?? '?';
+  return s.trimEnd();
+}
+
+export type Incoming =
+  | { type: 'apr'; channel: number; values: Record<string, number>; name: string }
+  | { type: 'ipr'; channel: number; key: string; value: number };
+
+const SYSEX_PARAMS = PARAMS.filter(p => p.kind === 'sysex');
+const SYSEX_BY_NUM = new Map(SYSEX_PARAMS.map(p => [p.num, p]));
+
+// Parse an Alpha Juno tone message:
+//   APR  F0 41 35 0n 23 20 01 <36 params, in IPR order> <name, up to 10> F7
+//   IPR  F0 41 36 0n 23 20 01 pp vv F7
+// The APR layout (36 values then the name) follows the MKS-50 documentation and
+// is parsed tolerantly: a missing/short name still yields the parameters.
+export function parseToneSysex(d: Uint8Array): Incoming | null {
+  if (d.length < 10 || d[0] !== 0xf0 || d[1] !== 0x41) return null;
+  if (d[4] !== 0x23 || d[5] !== 0x20 || d[6] !== 0x01) return null;
+  const channel = (d[3] & 0x0f) + 1;
+  const end = d[d.length - 1] === 0xf7 ? d.length - 1 : d.length;
+
+  if (d[2] === 0x36) {
+    const p = SYSEX_BY_NUM.get(d[7]);
+    if (!p) return null;
+    return { type: 'ipr', channel, key: p.key, value: Math.min(p.max, d[8]) };
+  }
+  if (d[2] === 0x35 && end - 7 >= 36) {
+    const values: Record<string, number> = {};
+    for (let n = 0; n < 36; n++) {
+      const p = SYSEX_BY_NUM.get(n);
+      if (p) values[p.key] = Math.min(p.max, d[7 + n]);
+    }
+    const name = decodeToneName(d.subarray(7 + 36, Math.min(end, 7 + 36 + 10)));
+    return { type: 'apr', channel, values, name };
+  }
+  return null;
+}
+
+// ── Randomize / vary / morph ──────────────────────────────────────────────
+
+const rnd = (lo: number, hi: number) => lo + Math.floor(Math.random() * (hi - lo + 1));
+
+// A fresh random tone that is still likely to make a usable sound: the VCA and
+// filter stay open enough, the envelope rises, and at least one waveform is on.
+// Locked sections keep their current values.
+export function randomTone(current: Record<string, number>, locks: string[]): Record<string, number> {
+  const out = { ...current };
+  for (const p of PARAMS) {
+    if (locks.includes(p.section) || p.kind === 'cc') continue;
+    out[p.key] = rnd(0, p.max);
+  }
+  const free = (key: string) => !locks.includes(PARAM_BY_KEY.get(key)!.section);
+  const set = (key: string, lo: number, hi: number) => { if (free(key)) out[key] = rnd(lo, hi); };
+  set('p22', 90, 127);            // VCA level
+  set('p16', 30, 127);            // VCF cutoff
+  set('p27', 70, 127);            // ENV L1 (attack peak)
+  set('p6', 1, 2);                // DCO range 8'/16'
+  set('p11', 0, 25);              // DCO LFO (vibrato) — subtle
+  set('p12', 0, 30);              // DCO ENV mod — subtle
+  if (free('p8') && Math.random() < 0.7) out.p8 = 0;   // mostly no noise
+  if (free('p3') && out.p3 + out.p4 + out.p5 === 0) out.p4 = rnd(1, 5);
+  return out;
+}
+
+// Nudge the current tone: continuous params move up to ±amount of their range,
+// stepped params occasionally move one step.
+export function varyTone(current: Record<string, number>, locks: string[], amount = 0.12): Record<string, number> {
+  const out = { ...current };
+  for (const p of PARAMS) {
+    if (locks.includes(p.section) || p.kind === 'cc') continue;
+    const v = current[p.key] ?? p.def;
+    if (p.max > 12) {
+      out[p.key] = Math.max(0, Math.min(p.max, v + Math.round((Math.random() * 2 - 1) * amount * p.max)));
+    } else if (Math.random() < 0.15) {
+      out[p.key] = Math.max(0, Math.min(p.max, v + (Math.random() < 0.5 ? -1 : 1)));
+    }
+  }
+  return out;
+}
+
+// Interpolate tone parameters between two patches (t = 0..1). Stepped params
+// switch at the midpoint. CC performance controls are left alone.
+export function morphTone(a: Patch, b: Patch, t: number): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const p of SYSEX_PARAMS) {
+    const va = a.values[p.key] ?? p.def;
+    const vb = b.values[p.key] ?? p.def;
+    out[p.key] = Math.round(va + (vb - va) * t);
+  }
+  return out;
 }

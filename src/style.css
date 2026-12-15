@@ -1020,3 +1020,179 @@ body { padding-bottom: var(--dock-h, 0px); }
   color: #2A2A28;
   white-space: nowrap;
 }
+
+/* ── Programmer top area: PROGRAM · LIBRARY · RANDOM ───────────────────── */
+
+.pg-top { padding-bottom: 0; align-items: stretch; }
+
+/* Sections whose content stacks vertically (rows instead of fader columns). */
+.pg-stack > .pg-cols {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 8px;
+}
+
+.pg-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pg-wrap { flex-wrap: wrap; max-width: 330px; }
+
+.pg-tag {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #2A2A28;
+  min-width: 58px;
+}
+
+/* Backlit LCD, like the synth's display. */
+.pg-lcd {
+  background: #1C2A1C;
+  border: 2px solid #2A2A28;
+  border-radius: 3px;
+  padding: 6px 10px;
+  font-family: 'Courier New', Courier, monospace;
+  color: #9CF09C;
+}
+
+.pg-lcd-main {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  white-space: pre;
+  min-height: 24px;
+}
+
+.pg-lcd-status {
+  font-size: 11px;
+  color: #6CB06C;
+  min-height: 14px;
+}
+
+.pg-group { flex: 1; height: 40px; }
+
+.pg-btn.active, .pg-key.active, .pg-chip.active {
+  background: #2A2A28;
+  color: #E8A020;
+  border-color: #2A2A28;
+}
+
+.pg-key {
+  width: 44px;
+  height: 44px;
+  border-radius: 3px;
+  border: 2px solid #2A2A28;
+  background: #E4E4DC;
+  color: #1E1E1C;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.pg-name-input {
+  flex: 1;
+  min-width: 120px;
+  height: 44px;
+  border: 2px solid #2A2A28;
+  border-radius: 3px;
+  background: #F4F4EE;
+  color: #1E1E1C;
+  font-family: inherit;
+  font-size: 14px;
+  padding: 0 8px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pg-lib { min-width: 300px; }
+
+.pg-lib-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 150px;
+  max-width: 420px;
+  overflow-y: auto;
+  touch-action: pan-y;
+}
+
+.pg-chip {
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 20px;
+  border: 2px solid #2A2A28;
+  background: #E4E4DC;
+  color: #1E1E1C;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.pg-empty {
+  font-size: 11px;
+  color: #4A4A44;
+  font-style: italic;
+}
+
+.pg-lock {
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 3px;
+  border: 2px solid #6A6A64;
+  background: #DADAD2;
+  color: #4A4A44;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.pg-lock.active {
+  background: #7A2020;
+  border-color: #7A2020;
+  color: #F0F0E8;
+}
+
+/* ── Morph section (strip) ─────────────────────────────────────────────── */
+
+.pg-pin-spacer { height: 30px; }
+
+.morph-ends {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 112px;
+}
+
+.morph-end {
+  flex: 1;
+  border-radius: 3px;
+  border: 2px solid #2A2A28;
+  background: #E4E4DC;
+  color: #1E1E1C;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: left;
+  padding: 0 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.morph-end:active { background: #2A2A28; color: #E8A020; }
+
+/* Morph fader without both A and B set. */
+.fader.disabled { opacity: 0.4; }

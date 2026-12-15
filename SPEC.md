@@ -133,6 +133,29 @@ for live standalone use with hardware synthesizers. Desktop only, Chrome/Edge
   and never go through the lookahead scheduler.
 - Values, pins, port/channel and open state persist with the rest of the
   setup (localStorage + JSON export).
+- **PROGRAM**: backlit-LCD style display (`M-14* NAME`, `*` = edited) and a
+  PRESET/MEMORY + BANK 1–8 + NUMBER 1–8 selector like the synth's panel; a
+  NUMBER press sends Program Change. Mapping (UNVERIFIED on hardware):
+  PC 0–63 = MEMORY M-11..M-88, 64–127 = PRESET T-11..T-88, bank-major —
+  one constant (`GROUP_PC_OFFSET`) to adjust. After a PC the faders no
+  longer describe the sound until synced or re-sent.
+- **LIBRARY**: Knobsody's own named patches (saved in the setup JSON).
+  Tap = recall and send; SAVE under an existing name overwrites; DELETE
+  removes the selected patch. SET A / SET B store the current sound as
+  morph slots.
+- **MORPH** (always first in the strip): one fader interpolates every tone
+  parameter from A to B (stepped params switch at the midpoint; CC
+  controls untouched). Only changed values are sent. A/B buttons jump to
+  either end.
+- **RANDOM / VARY**: a new tone with musical guards (VCA/filter open
+  enough, attack peak high, at least one waveform) or a small nudge of
+  the current one. Per-section LOCK buttons (CTRL locked by default).
+- **MIDI IN sync** (optional input port): the synth transmits its tone
+  as an APR SysEx (`F0 41 35 0n 23 20 01` + 36 params in IPR order + up to
+  10 name chars, 6-bit charset A–Z a–z 0–9 space -) when a tone is
+  selected on its panel (MIDI EXCL on). Incoming APR/IPR/PC update faders
+  and display without sending anything back. Received Program Change is
+  not known to trigger an APR.
 
 ### Persistence
 - Autosave full app state (tracks, steps, tempo, port/channel choices) to
@@ -237,7 +260,8 @@ Randomize / Undo / Step action column to the right of the steps.
   `msedge --kiosk https://<username>.github.io/knobsody/`.
 
 ## Non-goals (v1)
-- External clock sync (slave mode), MIDI input, CC sequencing,
+- External clock sync (slave mode), MIDI input (except the Alpha Juno
+  programmer's tone sync), CC sequencing,
   per-step velocity, per-step probability (probability is per-track),
   manual quantize-on-turn for knobs
   (the scale selector drives Randomize and re-quantizes the sequence on
