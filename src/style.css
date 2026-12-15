@@ -794,26 +794,15 @@ body { padding-bottom: var(--dock-h, 0px); }
   flex: 1;
   display: flex;
   align-items: flex-end;
-  gap: 4px;
+  gap: 10px;
   overflow-x: auto;
 }
 
-.strip-col {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
+/* Strip groups reuse the programmer's framed sections; keep them from
+   shrinking so the frames never squash when many faders are pinned. */
+.strip-section { flex-shrink: 0; }
 
-.strip-sec {
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: #F0F0E8;
-  background: #2A2A28;
-  border-radius: 2px;
-  padding: 1px 5px;
-  margin-bottom: 2px;
-}
+.strip-section .pg-cols { padding: 2px 4px 4px; }
 
 .strip-empty {
   align-self: center;

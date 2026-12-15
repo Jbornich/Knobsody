@@ -224,16 +224,25 @@ export class SynthPanel {
       this.faders.set(key, list.filter(f => !this.stripFaders.contains(f.el)));
     }
     this.stripFaders.innerHTML = '';
-    for (const key of this.state.pinned) {
-      const p = PARAM_BY_KEY.get(key);
-      if (!p) continue;
-      const wrap = document.createElement('div');
-      wrap.className = 'strip-col';
-      const sec = document.createElement('div');
-      sec.className = 'strip-sec';
-      sec.textContent = p.section;
-      wrap.append(sec, this.makeFader(p, 64));
-      this.stripFaders.appendChild(wrap);
+    // Pinned faders are shown in programmer order, framed per section exactly
+    // like the programmer (so a pinned VCF CUTOFF sits under a VCF band).
+    let cols: HTMLElement | null = null;
+    let current = '';
+    for (const p of PARAMS) {
+      if (!this.state.pinned.includes(p.key)) continue;
+      if (p.section !== current) {
+        current = p.section;
+        const section = document.createElement('div');
+        section.className = 'pg-section strip-section';
+        const title = document.createElement('div');
+        title.className = 'pg-section-title';
+        title.textContent = p.section;
+        cols = document.createElement('div');
+        cols.className = 'pg-cols';
+        section.append(title, cols);
+        this.stripFaders.appendChild(section);
+      }
+      cols!.appendChild(this.makeFader(p, 64));
     }
     if (this.state.pinned.length === 0) {
       this.stripFaders.innerHTML = '<span class="strip-empty">Open the programmer and tap ◆ to pin controls here</span>';
