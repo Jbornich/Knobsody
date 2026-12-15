@@ -6,8 +6,21 @@ export class MidiManager {
     return 'requestMIDIAccess' in navigator;
   }
 
+  // True when the browser granted SysEx (needed for Alpha Juno tone params).
+  sysexEnabled = false;
+
+  isReady(): boolean { return this.access !== null; }
+
+  // Ask for SysEx (the Alpha Juno programmer needs it). If the user or browser
+  // refuses, fall back to plain MIDI so the sequencer still works.
   async init(): Promise<void> {
-    this.access = await navigator.requestMIDIAccess({ sysex: false });
+    try {
+      this.access = await navigator.requestMIDIAccess({ sysex: true });
+      this.sysexEnabled = true;
+    } catch {
+      this.access = await navigator.requestMIDIAccess({ sysex: false });
+      this.sysexEnabled = false;
+    }
     this.access.onstatechange = () => {
       this.changeListeners.forEach(fn => fn());
     };

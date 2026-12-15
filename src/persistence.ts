@@ -1,4 +1,6 @@
 import type { StepData, TrackState, ScaleType } from './types';
+import { PARAMS, PARAM_BY_KEY, defaultSynthState } from './alphajuno';
+import type { SynthState } from './alphajuno';
 
 // Full app state serialized for localStorage + JSON export. MIDI ports are
 // stored by NAME (ids are not stable across sessions or replugs); they are
@@ -26,17 +28,26 @@ export interface SerializedState {
   bpm: number;
   clockPortNames: string[];
   tracks: SerializedTrack[];
+  synth: SynthState;   // Alpha Juno programmer (optional in older files)
 }
 
 export function serialize(
   tracks: TrackState[],
   bpm: number,
   clockPortNames: string[],
+  synth: SynthState,
 ): SerializedState {
   return {
     version: VERSION,
     bpm,
     clockPortNames,
+    synth: {
+      portName: synth.portName,
+      channel: synth.channel,
+      values: { ...synth.values },
+      pinned: [...synth.pinned],
+      open: synth.open,
+    },
     tracks: tracks.map(t => ({
       name: t.name,
       steps: t.steps.map(s => ({ note: s.note, mode: s.mode })),
@@ -119,7 +130,27 @@ export function sanitize(data: unknown): SerializedState | null {
       ? (d.clockPortNames as unknown[]).filter((n): n is string => typeof n === 'string')
       : [],
     tracks,
+    synth: sanitizeSynth(d.synth),
   };
+}
+
+// Missing or partial synth data falls back to the init patch per parameter.
+function sanitizeSynth(data: unknown): SynthState {
+  const st = defaultSynthState();
+  if (typeof data !== 'object' || data === null) return st;
+  const s = data as Record<string, unknown>;
+  st.portName = typeof s.portName === 'string' ? s.portName : null;
+  st.channel = clampInt(s.channel, 1, 16, 1);
+  st.open = s.open === true;
+  const values = (typeof s.values === 'object' && s.values !== null)
+    ? (s.values as Record<string, unknown>) : {};
+  for (const p of PARAMS) st.values[p.key] = clampInt(values[p.key], 0, p.max, p.def);
+  if (Array.isArray(s.pinned)) {
+    st.pinned = (s.pinned as unknown[]).filter(
+      (k, i, arr): k is string => typeof k === 'string' && PARAM_BY_KEY.has(k) && arr.indexOf(k) === i,
+    );
+  }
+  return st;
 }
 
 function clampInt(v: unknown, lo: number, hi: number, fallback: number): number {

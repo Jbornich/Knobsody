@@ -5,6 +5,8 @@ import { TrackPanel } from './track-panel';
 import { createTrack } from './types';
 import type { TrackState } from './types';
 import { serialize, save, load, sanitize } from './persistence';
+import { SynthPanel } from './synth-panel';
+import { defaultSynthState } from './alphajuno';
 import type { SerializedState } from './persistence';
 
 // ── App setup ────────────────────────────────────────────────────────────
@@ -41,6 +43,10 @@ const scheduler = new Scheduler(
   () => midi.getOutputs().filter(o => o.name != null && clockPortNames.has(o.name)),
 );
 
+// Alpha Juno programmer docked at the bottom of the window (outside #app, so
+// the fullscreen scale transform never shrinks it).
+const synthPanel = new SynthPanel(defaultSynthState(), midi, () => requestSave());
+
 let tracksContainer: HTMLElement;
 let clockOutContainer: HTMLElement;
 let bpmSlider: HTMLInputElement;
@@ -66,7 +72,7 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null;
 function requestSave(): void {
   if (saveTimer !== null) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    save(serialize(tracks, scheduler.bpm, [...clockPortNames]));
+    save(serialize(tracks, scheduler.bpm, [...clockPortNames], synthPanel.getState()));
     saveTimer = null;
   }, 400);
 }
@@ -151,6 +157,8 @@ function applyState(state: SerializedState): void {
 
   clockPortNames.clear();
   for (const name of state.clockPortNames) clockPortNames.add(name);
+
+  synthPanel.setState(state.synth);
 
   for (const st of state.tracks) {
     const track = createTrack(1);          // fresh unique id
@@ -320,7 +328,7 @@ function buildSetupIO(): HTMLElement {
   exportBtn.title = 'Download the whole setup as a JSON file';
   exportBtn.style.touchAction = 'none';
   exportBtn.addEventListener('pointerdown', () => {
-    const json = JSON.stringify(serialize(tracks, scheduler.bpm, [...clockPortNames]), null, 2);
+    const json = JSON.stringify(serialize(tracks, scheduler.bpm, [...clockPortNames], synthPanel.getState()), null, 2);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -424,7 +432,9 @@ function fitScaleForColumns(cols: number): number {
   const w = app.offsetWidth;
   const h = app.offsetHeight;
   if (w === 0 || h === 0) return 0;
-  return Math.min(window.innerWidth / w, window.innerHeight / h);
+  // The docked synth strip covers the bottom of the screen.
+  const availH = window.innerHeight - synthPanel.el.offsetHeight;
+  return Math.min(window.innerWidth / w, availH / h);
 }
 
 // In fullscreen, scale the whole app so every track fits without scrolling.
@@ -479,11 +489,19 @@ async function init(): Promise<void> {
 
   // Restore the saved setup, or start with a single default track.
   const saved = load();
+  document.body.appendChild(synthPanel.el);
   if (saved && saved.tracks.length > 0) {
     applyState(saved);
   } else {
+    if (saved) synthPanel.setState(saved.synth);
     addTrack();
   }
+
+  // Keep page content clear of the docked strip (CSS reads --dock-h).
+  new ResizeObserver(() => {
+    document.documentElement.style.setProperty('--dock-h', `${synthPanel.el.offsetHeight}px`);
+    applyFullscreenScale();
+  }).observe(synthPanel.el);
 
   try {
     await midi.init();
@@ -492,6 +510,7 @@ async function init(): Promise<void> {
     const refreshAll = () => {
       panels.forEach(p => p.populatePorts());
       refreshClockPorts();
+      synthPanel.populatePorts();
     };
     refreshAll();
     midi.onStateChange(refreshAll);

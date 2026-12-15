@@ -107,7 +107,32 @@ for live standalone use with hardware synthesizers. Desktop only, Chrome/Edge
 - Enumerate outputs on load; per-track selectors for output port and channel
   (1–16). Handle `statechange` for hot-plugging interfaces (the user runs a
   multi-port USB MIDI interface).
-- Request access WITHOUT sysex.
+- Request access WITH sysex (needed by the Alpha Juno programmer). If SysEx
+  is refused, fall back to plain MIDI access so the sequencer still works;
+  the programmer then shows a warning and only its CC controls work.
+
+### Alpha Juno programmer (PG-300-inspired)
+- Docked at the bottom of the window, outside the fullscreen-scaled #app
+  (the fullscreen fit reserves its height). Light grey faceplate, dark
+  section bands, black fader caps — styled after the PG-300 programmer.
+- Always-visible **performance strip**: own output port + channel selector,
+  a row of pinned faders, and a PROGRAMMER toggle.
+- **Programmer drawer** unfolds upwards over the sequencer (which keeps
+  running) with every tone parameter, grouped DCO / HPF / VCF / VCA / LFO /
+  ENV / CHORUS / CTRL. A ◆ button under each fader pins it to the strip.
+  SEND ALL pushes the whole patch (the synth cannot report its current
+  patch); INIT resets to a basic init patch.
+- Tone parameters are sent as SysEx IPR: `F0 41 36 0n 23 20 01 pp vv F7`
+  (synth needs MIDI EXCL on). MOD (CC1), PORTA time (CC5), PORTA on/off
+  (CC65) and VOLUME (CC7) are CCs.
+- Faders: relative vertical drag (no value jumps), multi-touch per
+  pointerId, Shift = fine, double-tap = default value.
+- Sending is throttled: changes coalesce per parameter (latest value wins)
+  and drain at most 3 messages per 25 ms, so faders cannot flood a DIN link
+  and delay sequencer notes. Live control messages are sent immediately
+  and never go through the lookahead scheduler.
+- Values, pins, port/channel and open state persist with the rest of the
+  setup (localStorage + JSON export).
 
 ### Persistence
 - Autosave full app state (tracks, steps, tempo, port/channel choices) to
