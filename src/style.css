@@ -1281,4 +1281,5 @@ body { padding-bottom: var(--dock-h, 0px); }
 
 .pg-layer.active { background: #2A2A28; color: #E8A020; }
 
-.strip-layers > .pg-cols { padding: 6px; justify-content: space-between; }
+.strip-layers { align-self: stretch; }
+.strip-layers > .pg-cols { padding: 6px; flex: 1; justify-content: space-between; }

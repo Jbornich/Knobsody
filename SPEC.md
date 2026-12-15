@@ -203,6 +203,32 @@ implementation 8908M + correction sheet 8909E)
 - Program: INTERNAL/CARD (`F0 40 0n 30 00 04 <00|02> F7`) + PC 0–63 =
   A-1..D-16.
 
+**Korg microKORG (2002), synth mode** (`microkorg.ts`, from Korg's
+"micro KORG MIDI Implementation" rev 1.4 + owner's manual)
+- There is NO SysEx parameter change. Live: the default panel CC map,
+  each preceded by Timbre Select CC95 (0 = T1, 127 = T2) for per-timbre
+  params; zoned CCs (waves, filter type) are sent at the zone centre;
+  ±63 values as 64-offset. Patch 1–4 source/destination via NRPN
+  (CC99/98/6, 04/00–03 and 04/08–0B). FX speed/depth/delay time/depth are
+  program-level CCs (no timbre select).
+- Dump-only (no CC): voice mode (Single/Layer), assign, unison detune,
+  transpose, tune, DWGS wave, OSC2 semitone (CC18's non-linear map is not
+  modelled), filter/amp velocity, amp key track, LFO key sync, FX types,
+  bend range, vibrato. They go out as a whole current-program dump.
+- Whole program: `F0 42 3g 58 40 <291 bytes> F7` into the edit buffer
+  (g = global channel = the tab's channel); 254 raw bytes packed 7→8
+  (each group: one byte of bit 7s, bit j = byte j, then the low 7 bits).
+  Built on the last program received so arpeggiator, EQ and scale are
+  kept; otherwise a neutral program (arp off, flat EQ, timbre channels =
+  global). Vocoder programs are ignored.
+- Sync: after a program change the app sends the current-program dump
+  request `F0 42 3g 58 10 F7`. Panel knob CCs from the synth update the
+  faders (following its Timbre Select).
+- Program: A/B × BANK 1–8 × NUMBER 1–8, no Bank Select; default PC map
+  0–63 = A.11–A.88, 64–127 = b.11–b.88 (the map is user-editable in the
+  synth's global settings).
+- Synth settings: MIDI FILTER SystemEx + Control Change enabled.
+
 
 ### Persistence
 - Autosave full app state (tracks, steps, tempo, port/channel choices) to

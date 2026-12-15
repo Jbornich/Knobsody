@@ -98,7 +98,8 @@ tracks).
 A PG-300-style programmer docked at the bottom of the window, for synths with
 few hands-on controls. Details in [SPEC.md](SPEC.md#synth-programmer-pg-300-inspired-multi-synth).
 
-- **Supported synths:** Roland Alpha Juno 1/2, Kawai K4 / K4r (single mode).
+- **Supported synths:** Roland Alpha Juno 1/2, Korg microKORG (synth mode),
+  Kawai K4 / K4r (single mode).
   Several synths at once, one tab each (**+** adds, **✕** removes); each tab
   has its own synth type, OUT/IN port and channel.
 - **Performance strip** (always visible): MORPH, source/timbre selector and
@@ -110,10 +111,11 @@ few hands-on controls. Details in [SPEC.md](SPEC.md#synth-programmer-pg-300-insp
   two sounds; **RANDOM / VARY** with per-section **LOCK**.
 - **MIDI IN** (optional) lets the faders follow the synth.
 
-Synth settings: Alpha Juno **MIDI EXCL = ON**; K4/K4r **RCV EXCL = ON**.
+Synth settings: Alpha Juno **MIDI EXCL = ON**; microKORG **MIDI FILTER
+SystemEx + Control Change enabled**; K4/K4r **RCV EXCL = ON**.
 The browser must be allowed SysEx access. Not yet verified on hardware:
 Alpha Juno program-change mapping, K4 DCF-pair addressing and source-mute
-polarity (see SPEC.md).
+polarity, microKORG dump behaviour during playback (see SPEC.md).
 
 ## Milestones
 
