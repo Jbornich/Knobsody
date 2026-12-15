@@ -1234,3 +1234,51 @@ body { padding-bottom: var(--dock-h, 0px); }
 }
 
 .synth-dock.folded .synth-tab { display: block; }
+
+/* ── Synth rack: tabs + layer selector ─────────────────────────────────── */
+
+.rack-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 190px;
+}
+
+.rack-tab {
+  height: 34px;
+  min-width: 48px;
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 2px solid #2A2A28;
+  background: #E4E4DC;
+  color: #1E1E1C;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.rack-tab.active { background: #2A2A28; color: #E8A020; }
+.rack-add { min-width: 34px; }
+.rack-del { min-width: 34px; color: #7A2020; }
+
+.pg-layer {
+  height: 36px;
+  min-width: 56px;
+  border-radius: 3px;
+  border: 2px solid #2A2A28;
+  background: #E4E4DC;
+  color: #1E1E1C;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.pg-layer.active { background: #2A2A28; color: #E8A020; }
+
+.strip-layers > .pg-cols { padding: 6px; justify-content: space-between; }

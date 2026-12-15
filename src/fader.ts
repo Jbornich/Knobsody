@@ -5,7 +5,8 @@
 // can be moved at once (multi-touch). Shift = fine mode. Double-tap = default.
 
 export interface FaderConfig {
-  max: number;               // range 0..max (integers)
+  min?: number;              // default 0
+  max: number;               // range min..max (integers)
   value: number;
   default: number;
   slotHeight: number;        // px length of the travel
@@ -41,11 +42,12 @@ export class Fader {
     slot.style.touchAction = 'none';
 
     // Detent ticks for stepped (switch-like) parameters.
-    if (cfg.max <= 12) {
-      for (let i = 0; i <= cfg.max; i++) {
+    const span = cfg.max - (cfg.min ?? 0);
+    if (span <= 12) {
+      for (let i = 0; i <= span; i++) {
         const tick = document.createElement('div');
         tick.className = 'fader-tick';
-        tick.style.bottom = `${CAP_H / 2 + (i / cfg.max) * cfg.slotHeight}px`;
+        tick.style.bottom = `${CAP_H / 2 + (i / span) * cfg.slotHeight}px`;
         slot.appendChild(tick);
       }
     }
@@ -80,11 +82,12 @@ export class Fader {
   }
 
   private clamp(v: number): number {
-    return Math.max(0, Math.min(this.cfg.max, Math.round(v)));
+    return Math.max(this.cfg.min ?? 0, Math.min(this.cfg.max, Math.round(v)));
   }
 
   private render(): void {
-    const t = this.cfg.max > 0 ? this.value / this.cfg.max : 0;
+    const lo = this.cfg.min ?? 0;
+    const t = this.cfg.max > lo ? (this.value - lo) / (this.cfg.max - lo) : 0;
     this.cap.style.bottom = `${t * this.cfg.slotHeight}px`;
     this.readout.textContent = this.cfg.format ? this.cfg.format(this.value) : String(this.value);
   }
@@ -92,7 +95,8 @@ export class Fader {
   private attach(slot: HTMLElement): void {
     // Full travel = slot height, but stepped faders get at least 24 px/step so
     // they are easy to land on with a finger.
-    const pxPerUnit = Math.max(this.cfg.slotHeight / this.cfg.max, this.cfg.max <= 12 ? 24 : 0);
+    const span = this.cfg.max - (this.cfg.min ?? 0);
+    const pxPerUnit = Math.max(this.cfg.slotHeight / span, span <= 12 ? 24 : 0);
 
     slot.addEventListener('pointerdown', (e: PointerEvent) => {
       e.preventDefault();

@@ -1,246 +1,266 @@
 import type { MidiManager } from './midi';
 import { Fader } from './fader';
+import { PROFILES, profileOf } from './synths';
 import {
-  PARAMS, PARAM_BY_KEY, SECTIONS, paramMessage, initValues,
-  programNumber, programFromNumber, parseToneSysex,
-  randomTone, varyTone, morphTone,
-} from './alphajuno';
-import type { ParamDef, Patch, SynthState, ToneGroup } from './alphajuno';
+  sk, slotOf, initValues, sectionsOf, newInstance, randomTone, varyTone, morphTone, pmin,
+} from './synths/common';
+import type {
+  ParamDef, Patch, RackState, SynthInstance, SynthProfile, Incoming,
+} from './synths/types';
 
-// Throttled sender. Parameter changes are coalesced per key (only the latest
-// value matters) and drained a few messages per tick, so dragging faders can
-// never flood a 31.25 kbaud DIN link and push the sequencer's notes late.
-// A 10-byte SysEx takes ~3.2 ms on DIN: 3 per 25 ms tick ≈ 40 % of the bus.
-// These are live control messages sent immediately — they never go through
-// (or wait on) the lookahead scheduler.
+// ── Throttled sender ──────────────────────────────────────────────────────
+// Parameter changes are coalesced per storage key (only the latest value
+// matters) and drained within a byte budget per tick, so faders can never
+// flood a 31.25 kbaud DIN link and push the sequencer's notes late.
+// ~32 bytes per 25 ms ≈ 40 % of a DIN link. These live control messages are
+// sent immediately — they never go through (or wait on) the lookahead
+// scheduler.
 const TICK_MS = 25;
-const MSGS_PER_TICK = 3;
+const BYTES_PER_TICK = 32;
 
 class ParamSender {
   private pending = new Map<string, number>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   onError: (err: unknown) => void = () => {};
 
-  constructor(private getTarget: () => { out: MIDIOutput | null; channel: number }) {}
+  constructor(private voice: Voice) {}
 
   enqueue(key: string, value: number): void {
-    // Re-insert so a key keeps its latest value but moves to the back.
-    this.pending.delete(key);
+    this.pending.delete(key);           // keep latest value, move to the back
     this.pending.set(key, value);
     if (this.timer === null) this.flush();
   }
 
-  // Drop queued parameter changes (e.g. before a program change, whose new
-  // tone must not be overwritten by stale values from the old one).
   clear(): void { this.pending.clear(); }
 
   private flush(): void {
     this.timer = null;
-    const { out, channel } = this.getTarget();
+    const out = this.voice.output;
     if (!out) { this.pending.clear(); return; }
+    const { profile, inst } = this.voice;
 
-    let sent = 0;
+    let bytes = 0;
     for (const [key, value] of this.pending) {
-      if (sent >= MSGS_PER_TICK) break;
+      if (bytes >= BYTES_PER_TICK) break;
       this.pending.delete(key);
-      const def = PARAM_BY_KEY.get(key);
-      if (!def) continue;
-      try {
-        out.send(paramMessage(def, value, channel));
-      } catch (err) {
-        this.onError(err);   // e.g. SysEx not permitted
+      const slot = slotOf(profile, key);
+      if (!slot) continue;
+      for (const msg of profile.encode(slot.p, value, slot.layer, inst.channel)) {
+        try { out.send(msg); } catch (err) { this.onError(err); }
+        bytes += msg.length;
       }
-      sent++;
     }
-    // After sending, hold the pacing window open even if the queue is empty, so
-    // the next change also waits a full tick.
-    if (sent > 0 || this.pending.size > 0) this.timer = setTimeout(() => this.flush(), TICK_MS);
+    // Hold the pacing window open after sending, so the next change waits too.
+    if (bytes > 0 || this.pending.size > 0) this.timer = setTimeout(() => this.flush(), TICK_MS);
   }
 }
 
-const GROUP_LABEL: Record<ToneGroup, string> = { T: 'PRESET', M: 'MEMORY' };
+// Runtime side of one rack slot: its MIDI ports, sender and sync state.
+class Voice {
+  output: MIDIOutput | null = null;
+  input: MIDIInput | null = null;
+  sender: ParamSender;
+  programKnown = true;
+  private listener = (e: Event) => {
+    const data = (e as MIDIMessageEvent).data;
+    if (data) this.onMessage(this, data);
+  };
 
-export class SynthPanel {
+  constructor(
+    public inst: SynthInstance,
+    public profile: SynthProfile,
+    private onMessage: (v: Voice, d: Uint8Array) => void,
+  ) {
+    this.sender = new ParamSender(this);
+  }
+
+  bindInput(inp: MIDIInput | null): void {
+    if (this.input === inp) return;
+    this.input?.removeEventListener('midimessage', this.listener);
+    this.input = inp;
+    inp?.addEventListener('midimessage', this.listener);
+  }
+
+  dispose(): void {
+    this.bindInput(null);
+    this.sender.clear();
+  }
+}
+
+export class SynthRack {
   readonly el: HTMLElement;
-  private state: SynthState;
+  private rack: RackState;
+  private voices: Voice[] = [];
   private midi: MidiManager;
   private onChange: () => void;
-  private output: MIDIOutput | null = null;
-  private input: MIDIInput | null = null;
 
+  private tabsRow!: HTMLElement;
+  private typeSelect!: HTMLSelectElement;
   private portSelect!: HTMLSelectElement;
   private inSelect!: HTMLSelectElement;
   private chanSelect!: HTMLSelectElement;
   private warnEl!: HTMLElement;
   private stripFaders!: HTMLElement;
+  private drawerTitle!: HTMLElement;
+  private drawerHint!: HTMLElement;
   private drawerTop!: HTMLElement;
   private drawerBody!: HTMLElement;
   private toggleBtn!: HTMLButtonElement;
 
-  // Display + program selector
-  private lcdMain!: HTMLElement;
-  private lcdStatus!: HTMLElement;
-  private groupBtns = new Map<ToneGroup, HTMLButtonElement>();
+  private lcdMain: HTMLElement | null = null;
+  private lcdStatus: HTMLElement | null = null;
+  private groupBtns = new Map<string, HTMLButtonElement>();
   private bankBtns: HTMLButtonElement[] = [];
   private numberBtns: HTMLButtonElement[] = [];
-  private programKnown = true;   // false right after a PC we have no data for
-
-  // Library + randomizer
   private nameInput!: HTMLInputElement;
   private libList!: HTMLElement;
   private selectedPatch = -1;
   private lockBtns = new Map<string, HTMLButtonElement>();
-
-  // Morph
+  private layerBtns: HTMLButtonElement[] = [];
   private morphFader: Fader | null = null;
   private morphInfo: { a: HTMLButtonElement; b: HTMLButtonElement } | null = null;
 
-  // Every on-screen fader per param key (strip + programmer), kept in sync.
+  // On-screen faders of the ACTIVE synth per param key (strip + programmer).
   private faders = new Map<string, Fader[]>();
   private pinButtons = new Map<string, HTMLButtonElement>();
-  private sender: ParamSender;
 
-  constructor(state: SynthState, midi: MidiManager, onChange: () => void) {
-    this.state = state;
+  constructor(rack: RackState, midi: MidiManager, onChange: () => void) {
+    this.rack = rack;
     this.midi = midi;
     this.onChange = onChange;
-    this.sender = new ParamSender(() => ({ out: this.output, channel: this.state.channel }));
-    this.sender.onError = () => this.showWarning('SysEx blocked — allow SysEx for this page');
     this.el = this.build();
-    this.rebuild();
-    this.populatePorts();
+    this.setState(rack);
   }
 
-  getState(): SynthState { return this.state; }
+  getState(): RackState { return this.rack; }
 
-  // Replace the whole state (restore / import) and redraw.
-  setState(state: SynthState): void {
-    this.state = state;
-    this.chanSelect.value = String(state.channel);
+  // Replace the whole rack (restore / import) and redraw.
+  setState(rack: RackState): void {
+    this.voices.forEach(v => v.dispose());
+    this.rack = rack;
+    this.voices = rack.instances.map(i => this.makeVoice(i));
     this.selectedPatch = -1;
-    this.rebuild();
+    this.rebuildActive();
     this.populatePorts();
+    this.applyFold();
+  }
+
+  private makeVoice(inst: SynthInstance): Voice {
+    const v = new Voice(inst, profileOf(inst.profile), (vv, d) => this.handleIncoming(vv, d));
+    v.sender.onError = () => this.showWarning('SysEx blocked — allow SysEx for this page');
+    return v;
+  }
+
+  private get voice(): Voice { return this.voices[this.rack.active]; }
+  private get inst(): SynthInstance { return this.voice.inst; }
+  private get profile(): SynthProfile { return this.voice.profile; }
+  private get library(): Patch[] {
+    return (this.rack.library[this.profile.id] ??= []);
   }
 
   populatePorts(): void {
     const outputs = this.midi.getOutputs();
-    this.portSelect.innerHTML = '<option value="">— no output —</option>';
-    for (const o of outputs) {
-      const opt = document.createElement('option');
-      opt.value = o.id;
-      opt.textContent = `OUT: ${o.name ?? o.id}`;
-      this.portSelect.appendChild(opt);
-    }
-    const match = this.state.portName
-      ? outputs.find(o => o.name === this.state.portName)
-      : undefined;
-    this.portSelect.value = match ? match.id : '';
-    this.output = match ?? null;
-
     const inputs = this.midi.getInputs();
-    this.inSelect.innerHTML = '<option value="">— no input (no sync) —</option>';
-    for (const i of inputs) {
-      const opt = document.createElement('option');
-      opt.value = i.id;
-      opt.textContent = `IN: ${i.name ?? i.id}`;
-      this.inSelect.appendChild(opt);
+    // Resolve every voice's ports by name (all synths stay live, not just the
+    // visible one, so background tabs keep syncing).
+    for (const v of this.voices) {
+      v.output = v.inst.portName ? (outputs.find(o => o.name === v.inst.portName) ?? null) : null;
+      v.bindInput(v.inst.inPortName ? (inputs.find(i => i.name === v.inst.inPortName) ?? null) : null);
     }
-    const inMatch = this.state.inPortName
-      ? inputs.find(i => i.name === this.state.inPortName)
-      : undefined;
-    this.inSelect.value = inMatch ? inMatch.id : '';
-    this.bindInput(inMatch ?? null);
+
+    this.portSelect.innerHTML = '<option value="">— no output —</option>';
+    for (const o of outputs) this.portSelect.appendChild(this.option(o.id, `OUT: ${o.name ?? o.id}`));
+    this.portSelect.value = this.voice.output?.id ?? '';
+
+    this.inSelect.innerHTML = '<option value="">— no input (no sync) —</option>';
+    for (const i of inputs) this.inSelect.appendChild(this.option(i.id, `IN: ${i.name ?? i.id}`));
+    this.inSelect.value = this.voice.input?.id ?? '';
 
     if (!this.midi.sysexEnabled && this.midi.isReady()) {
-      this.showWarning('SysEx not permitted — only program change and MOD/PORTA/VOLUME work');
+      this.showWarning('SysEx not permitted — only program change and CC controls work');
     }
   }
 
-  // ── Build ────────────────────────────────────────────────────────────────
+  // ── Static frame ─────────────────────────────────────────────────────────
 
   private build(): HTMLElement {
     const dock = document.createElement('div');
     dock.className = 'synth-dock';
 
-    // Full programmer (unfolds upwards over the sequencer)
     const drawer = document.createElement('div');
     drawer.className = 'synth-drawer';
     const head = document.createElement('div');
     head.className = 'pg-head';
-    head.innerHTML = `<span class="pg-title">ALPHA JUNO PROGRAMMER</span>
-      <span class="pg-hint">◆ = show on performance strip · double-tap = default · Shift = fine</span>`;
+    this.drawerTitle = document.createElement('span');
+    this.drawerTitle.className = 'pg-title';
+    this.drawerHint = document.createElement('span');
+    this.drawerHint.className = 'pg-hint';
     const sendAll = this.button('SEND ALL', 'pg-btn', () => this.sendAll());
     sendAll.title = 'Send every parameter to the synth';
     const init = this.button('INIT', 'pg-btn', () => {
-      this.applyValues(initValues(), { send: true, edited: false, name: 'INIT' });
+      this.applyValues(this.voice, initValues(this.profile), { send: true, edited: false, name: 'INIT' });
     });
-    head.append(sendAll, init);
+    head.append(this.drawerTitle, this.drawerHint, sendAll, init);
     this.drawerTop = document.createElement('div');
     this.drawerTop.className = 'pg-body pg-top';
     this.drawerBody = document.createElement('div');
     this.drawerBody.className = 'pg-body';
     drawer.append(head, this.drawerTop, this.drawerBody);
 
-    // Performance strip (always visible)
     const strip = document.createElement('div');
     strip.className = 'synth-strip';
 
     const conf = document.createElement('div');
     conf.className = 'strip-conf';
-    const name = document.createElement('div');
-    name.className = 'strip-name';
-    name.textContent = 'ALPHA JUNO';
+    this.tabsRow = document.createElement('div');
+    this.tabsRow.className = 'rack-tabs';
+
+    this.typeSelect = document.createElement('select');
+    for (const p of PROFILES) this.typeSelect.appendChild(this.option(p.id, p.name));
+    this.typeSelect.addEventListener('change', () => this.changeType(this.typeSelect.value));
 
     this.portSelect = document.createElement('select');
     this.portSelect.addEventListener('change', () => {
       const id = this.portSelect.value;
-      this.output = id ? (this.midi.getOutputs().find(o => o.id === id) ?? null) : null;
-      this.state.portName = this.output?.name ?? null;
+      this.voice.output = id ? (this.midi.getOutputs().find(o => o.id === id) ?? null) : null;
+      this.inst.portName = this.voice.output?.name ?? null;
       this.onChange();
     });
 
     this.inSelect = document.createElement('select');
-    this.inSelect.title = 'MIDI IN from the synth: selecting a tone on the synth updates the faders';
+    this.inSelect.title = 'MIDI IN from the synth: lets the faders follow the synth';
     this.inSelect.addEventListener('change', () => {
       const id = this.inSelect.value;
       const inp = id ? (this.midi.getInputs().find(i => i.id === id) ?? null) : null;
-      this.state.inPortName = inp?.name ?? null;
-      this.bindInput(inp);
+      this.inst.inPortName = inp?.name ?? null;
+      this.voice.bindInput(inp);
       this.onChange();
     });
 
     this.chanSelect = document.createElement('select');
-    for (let c = 1; c <= 16; c++) {
-      const opt = document.createElement('option');
-      opt.value = String(c);
-      opt.textContent = `CH ${c}`;
-      this.chanSelect.appendChild(opt);
-    }
-    this.chanSelect.value = String(this.state.channel);
+    for (let c = 1; c <= 16; c++) this.chanSelect.appendChild(this.option(String(c), `CH ${c}`));
     this.chanSelect.addEventListener('change', () => {
-      this.state.channel = parseInt(this.chanSelect.value, 10);
+      this.inst.channel = parseInt(this.chanSelect.value, 10);
       this.onChange();
     });
 
     this.warnEl = document.createElement('div');
     this.warnEl.className = 'strip-warn';
 
-    conf.append(name, this.portSelect, this.inSelect, this.chanSelect, this.warnEl);
+    conf.append(this.tabsRow, this.typeSelect, this.portSelect, this.inSelect, this.chanSelect, this.warnEl);
 
     this.stripFaders = document.createElement('div');
     this.stripFaders.className = 'strip-faders';
 
-    this.toggleBtn = this.button('', 'strip-toggle', () => this.setOpen(!this.state.open));
+    this.toggleBtn = this.button('', 'strip-toggle', () => this.setOpen(!this.rack.open));
     const hideBtn = this.button('HIDE ▼', 'strip-toggle strip-hide', () => this.setHidden(true));
     hideBtn.title = 'Fold the programmer away to give the sequencer all the room';
     const side = document.createElement('div');
     side.className = 'strip-side';
     side.append(this.toggleBtn, hideBtn);
-
     strip.append(conf, this.stripFaders, side);
 
-    // Folded-away state: only a small floating tab remains. It is absolutely
-    // positioned, so the dock takes no layout height at all.
+    // Folded-away state: only a small floating tab (no layout height).
     const tab = this.button('SYNTH ▲', 'synth-tab', () => this.setHidden(false));
     tab.title = 'Show the synth programmer';
 
@@ -248,17 +268,84 @@ export class SynthPanel {
     return dock;
   }
 
-  private rebuild(): void {
+  // ── Per-synth content (rebuilt on tab / type switch) ─────────────────────
+
+  private rebuildActive(): void {
     this.faders.clear();
     this.pinButtons.clear();
+    this.morphFader = null;
+    this.drawerTitle.textContent = `SYNTH PROGRAMMER · ${this.profile.name.toUpperCase()}`;
+    this.drawerHint.textContent =
+      `${this.profile.notes ? this.profile.notes + ' · ' : ''}◆ = strip · double-tap = default · Shift = fine`;
+    this.typeSelect.value = this.profile.id;
+    this.chanSelect.value = String(this.inst.channel);
+    this.buildTabs();
     this.buildTop();
     this.buildProgrammer();
     this.buildStrip();
-    this.setOpen(this.state.open, false);
+    this.portSelect.value = this.voice.output?.id ?? '';
+    this.inSelect.value = this.voice.input?.id ?? '';
   }
 
-  // A framed section with a dark title band (shared by every panel area).
-  private section(title: string, extraClass = ''): { section: HTMLElement; body: HTMLElement } {
+  private buildTabs(): void {
+    this.tabsRow.innerHTML = '';
+    const counts = new Map<string, number>();
+    this.voices.forEach((v, i) => {
+      const n = (counts.get(v.profile.tab) ?? 0) + 1;
+      counts.set(v.profile.tab, n);
+      const label = n > 1 ? `${v.profile.tab} ${n}` : v.profile.tab;
+      const b = this.button(label, 'rack-tab', () => this.selectTab(i));
+      b.classList.toggle('active', i === this.rack.active);
+      this.tabsRow.appendChild(b);
+    });
+    const add = this.button('+', 'rack-tab rack-add', () => this.addSynth());
+    add.title = 'Add another synth';
+    this.tabsRow.appendChild(add);
+    if (this.voices.length > 1) {
+      const del = this.button('✕', 'rack-tab rack-del', () => this.removeSynth());
+      del.title = 'Remove this synth from the rack';
+      this.tabsRow.appendChild(del);
+    }
+  }
+
+  private selectTab(i: number): void {
+    this.rack.active = i;
+    this.selectedPatch = -1;
+    this.rebuildActive();
+    this.onChange();
+  }
+
+  private addSynth(): void {
+    const inst = newInstance(this.profile);
+    inst.channel = Math.min(16, this.inst.channel + 1);
+    this.rack.instances.push(inst);
+    this.voices.push(this.makeVoice(inst));
+    this.selectTab(this.voices.length - 1);
+  }
+
+  private removeSynth(): void {
+    if (this.voices.length <= 1) return;
+    const [v] = this.voices.splice(this.rack.active, 1);
+    v.dispose();
+    this.rack.instances.splice(this.rack.active, 1);
+    this.selectTab(Math.max(0, this.rack.active - 1));
+  }
+
+  // Switching synth type keeps ports + channel, everything else starts fresh.
+  private changeType(id: string): void {
+    const old = this.inst;
+    const inst = newInstance(profileOf(id));
+    inst.portName = old.portName;
+    inst.inPortName = old.inPortName;
+    inst.channel = old.channel;
+    this.voice.dispose();
+    this.rack.instances[this.rack.active] = inst;
+    this.voices[this.rack.active] = this.makeVoice(inst);
+    this.populatePorts();
+    this.selectTab(this.rack.active);
+  }
+
+  private section(title: string, extraClass = ''): { section: HTMLElement; body: HTMLElement; band: HTMLElement } {
     const section = document.createElement('div');
     section.className = `pg-section ${extraClass}`.trim();
     const band = document.createElement('div');
@@ -267,7 +354,7 @@ export class SynthPanel {
     const body = document.createElement('div');
     body.className = 'pg-cols';
     section.append(band, body);
-    return { section, body };
+    return { section, body, band };
   }
 
   private row(...children: HTMLElement[]): HTMLElement {
@@ -284,12 +371,11 @@ export class SynthPanel {
     return t;
   }
 
-  // PROGRAM · LIBRARY · RANDOM
+  // PROGRAM · LIBRARY · RANDOM (+ layer selector for multi-layer synths)
   private buildTop(): void {
     this.drawerTop.innerHTML = '';
+    const pl = this.profile.programs;
 
-    // PROGRAM: display + tone selector, laid out like the synth's own
-    // group / BANK / NUMBER buttons. A NUMBER press sends the Program Change.
     const prog = this.section('PROGRAM', 'pg-stack');
     const lcd = document.createElement('div');
     lcd.className = 'pg-lcd';
@@ -298,38 +384,51 @@ export class SynthPanel {
     this.lcdStatus = document.createElement('div');
     this.lcdStatus.className = 'pg-lcd-status';
     lcd.append(this.lcdMain, this.lcdStatus);
+    prog.body.appendChild(lcd);
 
     this.groupBtns.clear();
-    const groupRow = this.row();
-    for (const g of ['T', 'M'] as ToneGroup[]) {
-      const b = this.button(GROUP_LABEL[g], 'pg-btn pg-group', () => {
-        this.state.group = g;
-        this.refreshProgram();
-        this.onChange();
-      });
-      this.groupBtns.set(g, b);
-      groupRow.appendChild(b);
+    if (pl.groups.length > 1) {
+      const groupRow = this.row();
+      for (const g of pl.groups) {
+        const b = this.button(g.label, 'pg-btn pg-group', () => {
+          this.inst.group = g.id;
+          this.refreshProgram();
+          this.onChange();
+        });
+        this.groupBtns.set(g.id, b);
+        groupRow.appendChild(b);
+      }
+      prog.body.appendChild(groupRow);
     }
 
-    const bankRow = this.row(this.tag('BANK'));
-    const numRow = this.row(this.tag('NUMBER'));
-    this.bankBtns = [];
-    this.numberBtns = [];
-    for (let i = 1; i <= 8; i++) {
-      const b = this.button(String(i), 'pg-key', () => {
-        this.state.bank = i;
-        this.refreshProgram();
-        this.onChange();
-      });
-      this.bankBtns.push(b);
-      bankRow.appendChild(b);
-      const n = this.button(String(i), 'pg-key', () => this.selectProgram(i));
-      this.numberBtns.push(n);
-      numRow.appendChild(n);
-    }
-    prog.body.append(lcd, groupRow, bankRow, numRow);
+    // Keys wrap at 8 per row so 16-slot layouts stay compact.
+    const keyRows = (label: string, count: number, names: string[] | undefined,
+      onKey: (i: number) => void): { rows: HTMLElement[]; btns: HTMLButtonElement[] } => {
+      const rows: HTMLElement[] = [];
+      const btns: HTMLButtonElement[] = [];
+      for (let start = 0; start < count; start += 8) {
+        const r = this.row(this.tag(start === 0 ? label : ''));
+        for (let i = start + 1; i <= Math.min(count, start + 8); i++) {
+          const b = this.button(names?.[i - 1] ?? String(i), 'pg-key', () => onKey(i));
+          btns.push(b);
+          r.appendChild(b);
+        }
+        rows.push(r);
+      }
+      return { rows, btns };
+    };
+    const banks = keyRows(pl.bankLabel, pl.banks, pl.bankNames, i => {
+      this.inst.bank = i;
+      this.refreshProgram();
+      this.onChange();
+    });
+    const nums = keyRows(pl.numberLabel, pl.numbers, undefined, i => this.selectProgram(i));
+    this.bankBtns = banks.btns;
+    this.numberBtns = nums.btns;
+    if (pl.banks > 1) prog.body.append(...banks.rows);
+    prog.body.append(...nums.rows);
 
-    // LIBRARY: Knobsody's own patches (they travel with the setup JSON).
+    // LIBRARY (per synth type, saved with the setup)
     const lib = this.section('LIBRARY', 'pg-stack pg-lib');
     this.nameInput = document.createElement('input');
     this.nameInput.type = 'text';
@@ -346,24 +445,25 @@ export class SynthPanel {
     this.libList.className = 'pg-lib-list';
     lib.body.append(this.row(this.nameInput, save, del), this.row(setA, setB), this.libList);
 
-    // RANDOM: new tone / nudge the current one; locked sections stay put.
+    // RANDOM
     const rand = this.section('RANDOM', 'pg-stack');
     const random = this.button('RANDOM', 'pg-btn', () => {
-      this.applyValues(randomTone(this.state.values, this.state.locks),
+      this.applyValues(this.voice, randomTone(this.profile, this.inst.values, this.inst.locks),
         { send: true, edited: true, name: 'RANDOM' });
     });
     const vary = this.button('VARY', 'pg-btn', () => {
-      this.applyValues(varyTone(this.state.values, this.state.locks), { send: true, edited: true });
+      this.applyValues(this.voice, varyTone(this.profile, this.inst.values, this.inst.locks),
+        { send: true, edited: true });
     });
     random.title = 'A new random tone (locked sections are kept)';
     vary.title = 'Nudge the current tone a little';
     const lockRow = this.row();
     lockRow.classList.add('pg-wrap');
     this.lockBtns.clear();
-    for (const s of SECTIONS) {
+    for (const s of sectionsOf(this.profile)) {
       const b = this.button(s, 'pg-lock', () => {
-        const i = this.state.locks.indexOf(s);
-        if (i >= 0) this.state.locks.splice(i, 1); else this.state.locks.push(s);
+        const i = this.inst.locks.indexOf(s);
+        if (i >= 0) this.inst.locks.splice(i, 1); else this.inst.locks.push(s);
         this.refreshLocks();
         this.onChange();
       });
@@ -378,21 +478,40 @@ export class SynthPanel {
     this.refreshLocks();
   }
 
+  // Layer buttons (S1..S4 / T1 T2 + ALL), shared by programmer and strip.
+  private buildLayerSection(extraClass: string): HTMLElement | null {
+    const layers = this.profile.layers;
+    if (!layers) return null;
+    const s = this.section(this.profile.layerLabel ?? 'LAYER', `pg-stack ${extraClass}`);
+    const opts = [...layers.map((name, i) => ({ name, i })), { name: 'ALL', i: -1 }];
+    for (const o of opts) {
+      const b = this.button(o.name, 'pg-layer', () => this.setLayer(o.i));
+      b.dataset.layer = String(o.i);
+      this.layerBtns.push(b);
+      s.body.appendChild(b);
+    }
+    this.refreshLayers();
+    return s.section;
+  }
+
   private buildProgrammer(): void {
     this.drawerBody.innerHTML = '';
+    this.layerBtns = [];
+    const layerSec = this.buildLayerSection('');
+    if (layerSec) this.drawerBody.appendChild(layerSec);
     let cols: HTMLElement | null = null;
     let current = '';
-    for (const p of PARAMS) {
+    for (const p of this.profile.params) {
       if (p.section !== current) {
         current = p.section;
         const s = this.section(p.section);
+        s.band.dataset.section = p.section;
         cols = s.body;
         this.drawerBody.appendChild(s.section);
       }
       const col = document.createElement('div');
       col.className = 'pg-col';
-      col.appendChild(this.makeFader(p, 120));
-
+      col.appendChild(this.makeFader(p));
       const pin = this.button('◆', 'pg-pin', () => this.togglePin(p.key));
       pin.title = 'Show on the performance strip';
       this.pinButtons.set(p.key, pin);
@@ -400,54 +519,55 @@ export class SynthPanel {
       cols!.appendChild(col);
     }
     this.refreshPins();
+    this.refreshSectionTitles();
   }
 
   private buildStrip(): void {
-    // Drop old strip faders from the registry before rebuilding.
+    // Forget the old strip faders before rebuilding.
     for (const [key, list] of this.faders) {
       this.faders.set(key, list.filter(f => !this.stripFaders.contains(f.el)));
     }
+    this.layerBtns = this.layerBtns.filter(b => !this.stripFaders.contains(b));
     this.stripFaders.innerHTML = '';
     this.stripFaders.appendChild(this.buildMorph());
+    const layerSec = this.buildLayerSection('strip-section strip-layers');
+    if (layerSec) this.stripFaders.appendChild(layerSec);
 
-    // Pinned faders are shown in programmer order, framed per section exactly
-    // like the programmer (so a pinned VCF CUTOFF sits under a VCF band).
     let cols: HTMLElement | null = null;
     let current = '';
-    for (const p of PARAMS) {
-      if (!this.state.pinned.includes(p.key)) continue;
+    for (const p of this.profile.params) {
+      if (!this.inst.pinned.includes(p.key)) continue;
       if (p.section !== current) {
         current = p.section;
         const s = this.section(p.section, 'strip-section');
+        s.band.dataset.section = p.section;
         cols = s.body;
         this.stripFaders.appendChild(s.section);
       }
-      // Same column as in the programmer (fader height + ◆), so the strip is
-      // exactly one programmer row tall. Here ◆ is always lit and unpins.
       const col = document.createElement('div');
       col.className = 'pg-col';
-      col.appendChild(this.makeFader(p, 120));
+      col.appendChild(this.makeFader(p));
       const unpin = this.button('◆', 'pg-pin active', () => this.togglePin(p.key));
       unpin.title = 'Remove from the performance strip';
       col.appendChild(unpin);
       cols!.appendChild(col);
     }
-    if (this.state.pinned.length === 0) {
+    if (this.inst.pinned.length === 0) {
       const hint = document.createElement('span');
       hint.className = 'strip-empty';
       hint.textContent = 'Open the programmer and tap ◆ to pin controls here';
       this.stripFaders.appendChild(hint);
     }
+    this.refreshSectionTitles();
   }
 
-  // MORPH: one fader glides every tone parameter from patch A to patch B.
   private buildMorph(): HTMLElement {
     const s = this.section('MORPH', 'strip-section');
     const col = document.createElement('div');
     col.className = 'pg-col';
     this.morphFader = new Fader({
       max: 127,
-      value: this.state.morph,
+      value: this.inst.morph,
       default: 0,
       slotHeight: 120,
       label: 'A ⇄ B',
@@ -458,8 +578,6 @@ export class SynthPanel {
     const spacer = document.createElement('div');
     spacer.className = 'pg-pin-spacer';
     col.appendChild(spacer);
-
-    // A / B jump buttons show what is loaded in each slot.
     const ends = document.createElement('div');
     ends.className = 'morph-ends';
     const b = this.button('', 'morph-end', () => this.jumpMorph(127));
@@ -471,12 +589,16 @@ export class SynthPanel {
     return s.section;
   }
 
-  private makeFader(p: ParamDef, slotHeight: number): HTMLElement {
+  // The layer whose values the faders show (ALL shows the first layer).
+  private get viewLayer(): number { return Math.max(0, this.inst.layer); }
+
+  private makeFader(p: ParamDef): HTMLElement {
     const f = new Fader({
+      min: pmin(p),
       max: p.max,
-      value: this.state.values[p.key] ?? p.def,
+      value: this.inst.values[sk(p, this.viewLayer)] ?? p.def,
       default: p.def,
-      slotHeight,
+      slotHeight: 120,
       label: p.label,
       format: p.format,
       onChange: v => this.setParam(p, v, f),
@@ -489,74 +611,121 @@ export class SynthPanel {
 
   // ── Parameter state ──────────────────────────────────────────────────────
 
-  // A fader moved by the user.
+  // A fader moved by the user: writes the edited layer (or all layers).
   private setParam(p: ParamDef, v: number, source?: Fader): void {
-    this.state.values[p.key] = v;
+    const n = this.profile.layers?.length ?? 1;
+    const targets = p.layered ? (this.inst.layer < 0 ? [...Array(n).keys()] : [this.inst.layer]) : [0];
+    for (const l of targets) {
+      const key = sk(p, l);
+      this.inst.values[key] = v;
+      this.voice.sender.enqueue(key, v);
+    }
     for (const f of this.faders.get(p.key) ?? []) if (f !== source) f.setValue(v);
-    this.sender.enqueue(p.key, v);
-    if (p.kind === 'sysex') this.state.edited = true;
+    if (!p.cc) this.inst.edited = true;
     this.refreshDisplay();
     this.onChange();
   }
 
-  // Apply a set of values (patch recall, random, morph, incoming sync). Only
-  // values that actually change are sent, so a morph sweep sends little.
+  // Apply a set of values (patch recall, random, morph, incoming sync) to a
+  // voice. Only changed values are sent, so a morph sweep sends little.
   private applyValues(
+    voice: Voice,
     values: Record<string, number>,
     opts: { send: boolean; edited: boolean; name?: string },
   ): void {
-    for (const p of PARAMS) {
-      const v = values[p.key];
-      if (v === undefined || v === this.state.values[p.key]) continue;
-      this.state.values[p.key] = v;
-      for (const f of this.faders.get(p.key) ?? []) f.setValue(v);
-      if (opts.send) this.sender.enqueue(p.key, v);
+    const inst = voice.inst;
+    for (const [key, v] of Object.entries(values)) {
+      if (v === inst.values[key] || !slotOf(voice.profile, key)) continue;
+      inst.values[key] = v;
+      if (opts.send) voice.sender.enqueue(key, v);
     }
-    this.state.edited = opts.edited;
-    if (opts.name !== undefined) this.state.toneName = opts.name;
-    this.refreshDisplay();
+    inst.edited = opts.edited;
+    if (opts.name !== undefined) inst.toneName = opts.name;
+    if (voice === this.voice) {
+      this.refreshFaders();
+      this.refreshDisplay();
+    }
     this.onChange();
   }
 
+  private refreshFaders(): void {
+    for (const p of this.profile.params) {
+      const v = this.inst.values[sk(p, this.viewLayer)] ?? p.def;
+      for (const f of this.faders.get(p.key) ?? []) f.setValue(v);
+    }
+  }
+
   private sendAll(): void {
-    for (const p of PARAMS) this.sender.enqueue(p.key, this.state.values[p.key] ?? p.def);
+    for (const [key, v] of Object.entries(this.inst.values)) this.voice.sender.enqueue(key, v);
     this.setStatus('Sent all parameters');
+  }
+
+  // ── Layers ───────────────────────────────────────────────────────────────
+
+  private setLayer(l: number): void {
+    this.inst.layer = l;
+    this.refreshLayers();
+    this.refreshFaders();
+    this.refreshSectionTitles();
+    this.onChange();
+  }
+
+  private refreshLayers(): void {
+    for (const b of this.layerBtns) b.classList.toggle('active', Number(b.dataset.layer) === this.inst.layer);
+  }
+
+  // Layered sections show which layer the faders edit ("FILTER · S2").
+  private refreshSectionTitles(): void {
+    const layers = this.profile.layers;
+    const layered = new Set(this.profile.params.filter(p => p.layered).map(p => p.section));
+    const suffix = !layers ? '' : this.inst.layer < 0 ? ' · ALL' : ` · ${layers[this.inst.layer]}`;
+    for (const band of this.el.querySelectorAll<HTMLElement>('.pg-section-title[data-section]')) {
+      const s = band.dataset.section!;
+      band.textContent = layered.has(s) ? s + suffix : s;
+    }
   }
 
   // ── Program change ───────────────────────────────────────────────────────
 
   private selectProgram(number: number): void {
-    this.state.number = number;
-    const pc = programNumber(this.state.group, this.state.bank, number);
-    const ch = (this.state.channel - 1) & 0x0f;
-    this.sender.clear();
-    if (this.output) {
-      try { this.output.send([0xc0 | ch, pc]); } catch { /* port gone */ }
+    const voice = this.voice;
+    const inst = this.inst;
+    inst.number = number;
+    voice.sender.clear();
+    if (voice.output) {
+      for (const msg of this.profile.programs.messages(inst.group, inst.bank, number, inst.channel)) {
+        try { voice.output.send(msg); } catch { /* port gone */ }
+      }
     }
-    // The synth does not answer a Program Change with its tone data, so the
-    // faders no longer describe the sound until it is synced or re-sent.
-    this.programKnown = false;
-    this.state.toneName = '';
-    this.state.edited = false;
+    voice.programKnown = false;
+    inst.toneName = '';
+    inst.edited = false;
     this.refreshProgram();
-    this.setStatus(this.input
-      ? `PC ${pc} sent — press the tone on the synth to sync faders`
-      : `PC ${pc} sent — faders not synced (no MIDI IN)`);
+    const req = this.profile.dumpRequest;
+    if (req && voice.output && voice.input) {
+      // Ask the synth for the new tone so the faders follow automatically.
+      setTimeout(() => { try { voice.output?.send(req(inst.channel)); } catch { /* ignore */ } }, 200);
+      this.setStatus('Program sent — requesting tone data…');
+    } else if (voice.input) {
+      this.setStatus('Program sent — select the tone on the synth to sync faders');
+    } else {
+      this.setStatus('Program sent — faders not synced (no MIDI IN)');
+    }
     this.onChange();
   }
 
   private refreshProgram(): void {
-    for (const [g, b] of this.groupBtns) b.classList.toggle('active', g === this.state.group);
-    this.bankBtns.forEach((b, i) => b.classList.toggle('active', i + 1 === this.state.bank));
-    this.numberBtns.forEach((b, i) => b.classList.toggle('active', i + 1 === this.state.number));
+    for (const [g, b] of this.groupBtns) b.classList.toggle('active', g === this.inst.group);
+    this.bankBtns.forEach((b, i) => b.classList.toggle('active', i + 1 === this.inst.bank));
+    this.numberBtns.forEach((b, i) => b.classList.toggle('active', i + 1 === this.inst.number));
     this.refreshDisplay();
   }
 
   private refreshDisplay(): void {
     if (!this.lcdMain) return;
-    const loc = `${this.state.group}-${this.state.bank}${this.state.number}`;
-    const name = this.state.toneName || (this.programKnown ? '' : '?');
-    this.lcdMain.textContent = `${loc}${this.state.edited ? '*' : ' '} ${name}`;
+    const loc = this.profile.programs.format(this.inst.group, this.inst.bank, this.inst.number);
+    const name = this.inst.toneName || (this.voice.programKnown ? '' : '?');
+    this.lcdMain.textContent = `${loc}${this.inst.edited ? '*' : ' '} ${name}`;
   }
 
   private setStatus(text: string): void {
@@ -565,54 +734,42 @@ export class SynthPanel {
 
   // ── MIDI IN sync ─────────────────────────────────────────────────────────
 
-  private bindInput(inp: MIDIInput | null): void {
-    if (this.input === inp) return;
-    if (this.input) this.input.onmidimessage = null;
-    this.input = inp;
-    if (inp) inp.onmidimessage = e => { if (e.data) this.handleIncoming(e.data); };
-  }
-
-  // Tone data from the synth updates the faders WITHOUT sending anything back
-  // (no echo loops, no wasted bandwidth).
-  private handleIncoming(d: Uint8Array): void {
-    const ch = this.state.channel;
-    if ((d[0] & 0xf0) === 0xc0 && (d[0] & 0x0f) === ch - 1 && d.length >= 2) {
-      const p = programFromNumber(d[1]);
-      this.state.group = p.group;
-      this.state.bank = p.bank;
-      this.state.number = p.number;
-      this.refreshProgram();
+  // Data from a synth updates its faders WITHOUT sending anything back.
+  private handleIncoming(voice: Voice, d: Uint8Array): void {
+    const inst = voice.inst;
+    if ((d[0] & 0xf0) === 0xc0 && (d[0] & 0x0f) === inst.channel - 1 && d.length >= 2) {
+      const pos = voice.profile.programs.fromProgram(d[1]);
+      if (!pos) return;
+      inst.group = pos.group;
+      inst.bank = pos.bank;
+      inst.number = pos.number;
+      if (voice === this.voice) this.refreshProgram();
       this.onChange();
       return;
     }
     if (d[0] !== 0xf0) return;
-    const msg = parseToneSysex(d);
-    if (!msg || msg.channel !== ch) return;
-    if (msg.type === 'apr') {
-      this.programKnown = true;
-      this.applyValues(msg.values, { send: false, edited: false, name: msg.name || 'FROM SYNTH' });
-      this.setStatus('Synced from synth');
+    const msg: Incoming | null = voice.profile.parse(d, inst.channel);
+    if (!msg) return;
+    if (msg.type === 'tone') {
+      voice.programKnown = true;
+      this.applyValues(voice, msg.values, { send: false, edited: false, name: msg.name || 'FROM SYNTH' });
+      if (voice === this.voice) this.setStatus('Synced from synth');
     } else {
-      const p = PARAM_BY_KEY.get(msg.key)!;
-      this.state.values[p.key] = msg.value;
-      for (const f of this.faders.get(p.key) ?? []) f.setValue(msg.value);
-      this.state.edited = true;
-      this.refreshDisplay();
-      this.onChange();
+      this.applyValues(voice, { [msg.sk]: msg.value }, { send: false, edited: true });
     }
   }
 
   // ── Library ──────────────────────────────────────────────────────────────
 
   private savePatch(): void {
-    const name = (this.nameInput.value.trim() || this.state.toneName || 'PATCH').slice(0, 24);
-    const patch: Patch = { name, values: { ...this.state.values } };
-    // Saving under an existing name overwrites it.
-    const i = this.state.patches.findIndex(p => p.name === name);
-    if (i >= 0) this.state.patches[i] = patch; else this.state.patches.push(patch);
-    this.selectedPatch = i >= 0 ? i : this.state.patches.length - 1;
-    this.state.toneName = name;
-    this.state.edited = false;
+    const name = (this.nameInput.value.trim() || this.inst.toneName || 'PATCH').slice(0, 24);
+    const patch: Patch = { name, values: { ...this.inst.values } };
+    const lib = this.library;
+    const i = lib.findIndex(p => p.name === name);
+    if (i >= 0) lib[i] = patch; else lib.push(patch);
+    this.selectedPatch = i >= 0 ? i : lib.length - 1;
+    this.inst.toneName = name;
+    this.inst.edited = false;
     this.nameInput.value = '';
     this.refreshLibrary();
     this.refreshDisplay();
@@ -621,11 +778,12 @@ export class SynthPanel {
   }
 
   private deletePatch(): void {
-    if (this.selectedPatch < 0 || this.selectedPatch >= this.state.patches.length) {
+    const lib = this.library;
+    if (this.selectedPatch < 0 || this.selectedPatch >= lib.length) {
       this.setStatus('Tap a patch first, then DELETE');
       return;
     }
-    const [gone] = this.state.patches.splice(this.selectedPatch, 1);
+    const [gone] = lib.splice(this.selectedPatch, 1);
     this.selectedPatch = -1;
     this.refreshLibrary();
     this.setStatus(`Deleted "${gone.name}"`);
@@ -633,57 +791,56 @@ export class SynthPanel {
   }
 
   private loadPatch(i: number): void {
-    const patch = this.state.patches[i];
+    const patch = this.library[i];
     if (!patch) return;
     this.selectedPatch = i;
-    this.programKnown = true;
-    this.applyValues(patch.values, { send: true, edited: false, name: patch.name });
+    this.voice.programKnown = true;
+    this.applyValues(this.voice, patch.values, { send: true, edited: false, name: patch.name });
     this.refreshLibrary();
     this.setStatus(`Loaded "${patch.name}"`);
   }
 
   private refreshLibrary(): void {
     this.libList.innerHTML = '';
-    if (this.state.patches.length === 0) {
+    const lib = this.library;
+    if (lib.length === 0) {
       this.libList.innerHTML = '<span class="pg-empty">No patches yet — tweak a sound and press SAVE</span>';
       return;
     }
-    this.state.patches.forEach((p, i) => {
+    lib.forEach((p, i) => {
       const chip = this.button(p.name, 'pg-chip', () => this.loadPatch(i));
       chip.classList.toggle('active', i === this.selectedPatch);
       this.libList.appendChild(chip);
     });
   }
 
-  // ── Randomize locks ──────────────────────────────────────────────────────
-
   private refreshLocks(): void {
-    for (const [s, b] of this.lockBtns) b.classList.toggle('active', this.state.locks.includes(s));
+    for (const [s, b] of this.lockBtns) b.classList.toggle('active', this.inst.locks.includes(s));
   }
 
   // ── Morph ────────────────────────────────────────────────────────────────
 
   private setMorphSlot(slot: 'A' | 'B'): void {
-    const patch: Patch = { name: this.state.toneName || slot, values: { ...this.state.values } };
-    if (slot === 'A') this.state.morphA = patch; else this.state.morphB = patch;
-    // The current sound sits exactly at that end of the morph.
-    this.state.morph = slot === 'A' ? 0 : 127;
-    this.morphFader?.setValue(this.state.morph);
+    const patch: Patch = { name: this.inst.toneName || slot, values: { ...this.inst.values } };
+    if (slot === 'A') this.inst.morphA = patch; else this.inst.morphB = patch;
+    this.inst.morph = slot === 'A' ? 0 : 127;
+    this.morphFader?.setValue(this.inst.morph);
     this.refreshMorph();
     this.setStatus(`Morph ${slot} = "${patch.name}"`);
     this.onChange();
   }
 
   private setMorph(v: number): void {
-    this.state.morph = v;
-    const { morphA: a, morphB: b } = this.state;
+    this.inst.morph = v;
+    const { morphA: a, morphB: b } = this.inst;
     if (!a || !b) {
       this.setStatus('Set morph A and B in the LIBRARY first');
       this.onChange();
       return;
     }
     const name = v === 0 ? a.name : v === 127 ? b.name : `${a.name} ⇄ ${b.name}`;
-    this.applyValues(morphTone(a, b, v / 127), { send: true, edited: v !== 0 && v !== 127, name });
+    this.applyValues(this.voice, morphTone(this.profile, a, b, v / 127),
+      { send: true, edited: v !== 0 && v !== 127, name });
   }
 
   private jumpMorph(v: number): void {
@@ -693,45 +850,55 @@ export class SynthPanel {
 
   private refreshMorph(): void {
     if (!this.morphInfo) return;
-    const { morphA: a, morphB: b } = this.state;
+    const { morphA: a, morphB: b } = this.inst;
     this.morphInfo.a.textContent = `A  ${a ? a.name : '—'}`;
     this.morphInfo.b.textContent = `B  ${b ? b.name : '—'}`;
     this.morphFader?.el.classList.toggle('disabled', !a || !b);
   }
 
-  // ── Pins / open / misc ───────────────────────────────────────────────────
+  // ── Pins / fold / misc ───────────────────────────────────────────────────
 
   private togglePin(key: string): void {
-    const i = this.state.pinned.indexOf(key);
-    if (i >= 0) this.state.pinned.splice(i, 1);
-    else this.state.pinned.push(key);
+    const i = this.inst.pinned.indexOf(key);
+    if (i >= 0) this.inst.pinned.splice(i, 1);
+    else this.inst.pinned.push(key);
     this.refreshPins();
     this.buildStrip();
     this.onChange();
   }
 
   private refreshPins(): void {
-    for (const [key, btn] of this.pinButtons) {
-      btn.classList.toggle('active', this.state.pinned.includes(key));
-    }
+    for (const [key, btn] of this.pinButtons) btn.classList.toggle('active', this.inst.pinned.includes(key));
   }
 
-  private setOpen(open: boolean, save = true): void {
-    this.state.open = open;
-    this.el.classList.toggle('open', open);
-    this.toggleBtn.textContent = open ? 'PROGRAMMER ▼' : 'PROGRAMMER ▲';
-    this.el.classList.toggle('folded', this.state.hidden);
-    if (save) this.onChange();
+  private applyFold(): void {
+    this.el.classList.toggle('open', this.rack.open);
+    this.el.classList.toggle('folded', this.rack.hidden);
+    this.toggleBtn.textContent = this.rack.open ? 'PROGRAMMER ▼' : 'PROGRAMMER ▲';
+  }
+
+  private setOpen(open: boolean): void {
+    this.rack.open = open;
+    this.applyFold();
+    this.onChange();
   }
 
   private setHidden(hidden: boolean): void {
-    this.state.hidden = hidden;
-    if (hidden) this.state.open = false;   // reopening shows the strip first
-    this.setOpen(this.state.open);
+    this.rack.hidden = hidden;
+    if (hidden) this.rack.open = false;   // reopening shows the strip first
+    this.applyFold();
+    this.onChange();
   }
 
   private showWarning(text: string): void {
     this.warnEl.textContent = text;
+  }
+
+  private option(value: string, text: string): HTMLOptionElement {
+    const o = document.createElement('option');
+    o.value = value;
+    o.textContent = text;
+    return o;
   }
 
   private button(text: string, cls: string, fn: () => void): HTMLButtonElement {

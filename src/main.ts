@@ -5,8 +5,9 @@ import { TrackPanel } from './track-panel';
 import { createTrack } from './types';
 import type { TrackState } from './types';
 import { serialize, save, load, sanitize } from './persistence';
-import { SynthPanel } from './synth-panel';
-import { defaultSynthState } from './alphajuno';
+import { SynthRack } from './synth-panel';
+import { alphaJuno } from './synths/alphajuno';
+import { newInstance } from './synths/common';
 import type { SerializedState } from './persistence';
 
 // ── App setup ────────────────────────────────────────────────────────────
@@ -45,7 +46,10 @@ const scheduler = new Scheduler(
 
 // Alpha Juno programmer docked at the bottom of the window (outside #app, so
 // the fullscreen scale transform never shrinks it).
-const synthPanel = new SynthPanel(defaultSynthState(), midi, () => requestSave());
+const synthPanel = new SynthRack(
+  { instances: [newInstance(alphaJuno)], active: 0, open: false, hidden: false, library: {} },
+  midi, () => requestSave(),
+);
 
 let tracksContainer: HTMLElement;
 let clockOutContainer: HTMLElement;
@@ -158,7 +162,7 @@ function applyState(state: SerializedState): void {
   clockPortNames.clear();
   for (const name of state.clockPortNames) clockPortNames.add(name);
 
-  synthPanel.setState(state.synth);
+  synthPanel.setState(state.synths);
 
   for (const st of state.tracks) {
     const track = createTrack(1);          // fresh unique id
@@ -493,7 +497,7 @@ async function init(): Promise<void> {
   if (saved && saved.tracks.length > 0) {
     applyState(saved);
   } else {
-    if (saved) synthPanel.setState(saved.synth);
+    if (saved) synthPanel.setState(saved.synths);
     addTrack();
   }
 

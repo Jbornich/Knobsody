@@ -1,6 +1,8 @@
 import type { StepData, TrackState, ScaleType } from './types';
-import { PARAMS, PARAM_BY_KEY, SECTIONS, defaultSynthState } from './alphajuno';
-import type { Patch, SynthState } from './alphajuno';
+import { PROFILE_BY_ID, profileOf } from './synths';
+import { alphaJuno } from './synths/alphajuno';
+import { newInstance, sanitizeValues, sectionsOf } from './synths/common';
+import type { Patch, RackState, SynthInstance, SynthProfile } from './synths/types';
 
 // Full app state serialized for localStorage + JSON export. MIDI ports are
 // stored by NAME (ids are not stable across sessions or replugs); they are
@@ -28,21 +30,21 @@ export interface SerializedState {
   bpm: number;
   clockPortNames: string[];
   tracks: SerializedTrack[];
-  synth: SynthState;   // Alpha Juno programmer (optional in older files)
+  synths: RackState;   // Synth Programmer rack (older files: single "synth")
 }
 
 export function serialize(
   tracks: TrackState[],
   bpm: number,
   clockPortNames: string[],
-  synth: SynthState,
+  synths: RackState,
 ): SerializedState {
   return {
     version: VERSION,
     bpm,
     clockPortNames,
     // Deep copy so later edits never mutate an exported snapshot.
-    synth: JSON.parse(JSON.stringify(synth)) as SynthState,
+    synths: JSON.parse(JSON.stringify(synths)) as RackState,
     tracks: tracks.map(t => ({
       name: t.name,
       steps: t.steps.map(s => ({ note: s.note, mode: s.mode })),
@@ -125,56 +127,87 @@ export function sanitize(data: unknown): SerializedState | null {
       ? (d.clockPortNames as unknown[]).filter((n): n is string => typeof n === 'string')
       : [],
     tracks,
-    synth: sanitizeSynth(d.synth),
+    synths: sanitizeRack(d.synths, d.synth),
   };
 }
 
-// Missing or partial synth data falls back to the init patch per parameter.
-function sanitizeSynth(data: unknown): SynthState {
-  const st = defaultSynthState();
-  if (typeof data !== 'object' || data === null) return st;
+// The synth rack. Setups saved before the rack existed carry a single Alpha
+// Juno under "synth"; they are migrated into a one-synth rack.
+function sanitizeRack(data: unknown, legacy: unknown): RackState {
+  const rack: RackState = {
+    instances: [], active: 0, open: false, hidden: false, library: {},
+  };
+  const src = (typeof data === 'object' && data !== null) ? data as Record<string, unknown> : null;
+  if (src && Array.isArray(src.instances)) {
+    for (const raw of src.instances as unknown[]) {
+      const inst = sanitizeInstance(raw);
+      if (inst) rack.instances.push(inst);
+    }
+    rack.open = src.open === true;
+    rack.hidden = src.hidden === true;
+    const lib = (typeof src.library === 'object' && src.library !== null) ? src.library as Record<string, unknown> : {};
+    for (const [id, list] of Object.entries(lib)) {
+      if (!PROFILE_BY_ID.has(id) || !Array.isArray(list)) continue;
+      rack.library[id] = list.map(p => sanitizePatch(profileOf(id), p)).filter((p): p is Patch => p !== null);
+    }
+    rack.active = clampInt(src.active, 0, Math.max(0, rack.instances.length - 1), 0);
+  } else if (typeof legacy === 'object' && legacy !== null) {
+    const l = legacy as Record<string, unknown>;
+    const inst = sanitizeInstance({ ...l, profile: 'alphajuno' });
+    if (inst) rack.instances.push(inst);
+    rack.open = l.open === true;
+    rack.hidden = l.hidden === true;
+    if (Array.isArray(l.patches)) {
+      rack.library.alphajuno = (l.patches as unknown[])
+        .map(p => sanitizePatch(alphaJuno, p)).filter((p): p is Patch => p !== null);
+    }
+  }
+  if (rack.instances.length === 0) rack.instances.push(newInstance(alphaJuno));
+  return rack;
+}
+
+function sanitizeInstance(data: unknown): SynthInstance | null {
+  if (typeof data !== 'object' || data === null) return null;
   const s = data as Record<string, unknown>;
-  st.portName = typeof s.portName === 'string' ? s.portName : null;
-  st.channel = clampInt(s.channel, 1, 16, 1);
-  st.open = s.open === true;
-  st.hidden = s.hidden === true;
-  st.inPortName = typeof s.inPortName === 'string' ? s.inPortName : null;
-  st.values = sanitizeValues(s.values);
+  const id = typeof s.profile === 'string' ? s.profile : '';
+  if (!PROFILE_BY_ID.has(id)) return null;
+  const profile = profileOf(id);
+  const inst = newInstance(profile);
+  const keys = new Set(profile.params.map(p => p.key));
+  const sections = sectionsOf(profile);
+  const pl = profile.programs;
+
+  inst.portName = typeof s.portName === 'string' ? s.portName : null;
+  inst.inPortName = typeof s.inPortName === 'string' ? s.inPortName : null;
+  inst.channel = clampInt(s.channel, 1, 16, 1);
+  inst.values = sanitizeValues(profile, s.values);
   if (Array.isArray(s.pinned)) {
-    st.pinned = (s.pinned as unknown[]).filter(
-      (k, i, arr): k is string => typeof k === 'string' && PARAM_BY_KEY.has(k) && arr.indexOf(k) === i,
+    inst.pinned = (s.pinned as unknown[]).filter(
+      (k, i, arr): k is string => typeof k === 'string' && keys.has(k) && arr.indexOf(k) === i,
     );
   }
-  if (typeof s.toneName === 'string') st.toneName = s.toneName.slice(0, 24);
-  st.edited = s.edited === true;
-  st.group = s.group === 'T' ? 'T' : 'M';
-  st.bank = clampInt(s.bank, 1, 8, 1);
-  st.number = clampInt(s.number, 1, 8, 1);
-  st.patches = Array.isArray(s.patches)
-    ? (s.patches as unknown[]).map(sanitizePatch).filter((p): p is Patch => p !== null)
-    : [];
-  st.morphA = sanitizePatch(s.morphA);
-  st.morphB = sanitizePatch(s.morphB);
-  st.morph = clampInt(s.morph, 0, 127, 0);
+  if (typeof s.toneName === 'string') inst.toneName = s.toneName.slice(0, 24);
+  inst.edited = s.edited === true;
+  if (typeof s.group === 'string' && pl.groups.some(g => g.id === s.group)) inst.group = s.group;
+  inst.bank = clampInt(s.bank, 1, pl.banks, 1);
+  inst.number = clampInt(s.number, 1, pl.numbers, 1);
+  inst.morphA = sanitizePatch(profile, s.morphA);
+  inst.morphB = sanitizePatch(profile, s.morphB);
+  inst.morph = clampInt(s.morph, 0, 127, 0);
   if (Array.isArray(s.locks)) {
-    st.locks = (s.locks as unknown[]).filter((k): k is string => typeof k === 'string' && SECTIONS.includes(k));
+    inst.locks = (s.locks as unknown[]).filter((k): k is string => typeof k === 'string' && sections.includes(k));
   }
-  return st;
+  const nLayers = profile.layers?.length ?? 0;
+  inst.layer = nLayers ? clampInt(s.layer, -1, nLayers - 1, -1) : 0;
+  return inst;
 }
 
-function sanitizeValues(data: unknown): Record<string, number> {
-  const values = (typeof data === 'object' && data !== null) ? (data as Record<string, unknown>) : {};
-  const out: Record<string, number> = {};
-  for (const p of PARAMS) out[p.key] = clampInt(values[p.key], 0, p.max, p.def);
-  return out;
-}
-
-function sanitizePatch(data: unknown): Patch | null {
+function sanitizePatch(profile: SynthProfile, data: unknown): Patch | null {
   if (typeof data !== 'object' || data === null) return null;
   const d = data as Record<string, unknown>;
   return {
     name: typeof d.name === 'string' ? d.name.slice(0, 24) : 'PATCH',
-    values: sanitizeValues(d.values),
+    values: sanitizeValues(profile, d.values),
   };
 }
 
