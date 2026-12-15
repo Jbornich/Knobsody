@@ -242,7 +242,15 @@ export class SynthPanel {
         section.append(title, cols);
         this.stripFaders.appendChild(section);
       }
-      cols!.appendChild(this.makeFader(p, 64));
+      // Same column as in the programmer (fader height + ◆), so the strip is
+      // exactly one programmer row tall. Here ◆ is always lit and unpins.
+      const col = document.createElement('div');
+      col.className = 'pg-col';
+      col.appendChild(this.makeFader(p, 120));
+      const unpin = this.button('◆', 'pg-pin active', () => this.togglePin(p.key));
+      unpin.title = 'Remove from the performance strip';
+      col.appendChild(unpin);
+      cols!.appendChild(col);
     }
     if (this.state.pinned.length === 0) {
       this.stripFaders.innerHTML = '<span class="strip-empty">Open the programmer and tap ◆ to pin controls here</span>';

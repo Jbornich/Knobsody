@@ -802,7 +802,6 @@ body { padding-bottom: var(--dock-h, 0px); }
    shrinking so the frames never squash when many faders are pinned. */
 .strip-section { flex-shrink: 0; }
 
-.strip-section .pg-cols { padding: 2px 4px 4px; }
 
 .strip-empty {
   align-self: center;
