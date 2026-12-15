@@ -231,9 +231,20 @@ export class SynthPanel {
     this.stripFaders.className = 'strip-faders';
 
     this.toggleBtn = this.button('', 'strip-toggle', () => this.setOpen(!this.state.open));
+    const hideBtn = this.button('HIDE ▼', 'strip-toggle strip-hide', () => this.setHidden(true));
+    hideBtn.title = 'Fold the programmer away to give the sequencer all the room';
+    const side = document.createElement('div');
+    side.className = 'strip-side';
+    side.append(this.toggleBtn, hideBtn);
 
-    strip.append(conf, this.stripFaders, this.toggleBtn);
-    dock.append(drawer, strip);
+    strip.append(conf, this.stripFaders, side);
+
+    // Folded-away state: only a small floating tab remains. It is absolutely
+    // positioned, so the dock takes no layout height at all.
+    const tab = this.button('SYNTH ▲', 'synth-tab', () => this.setHidden(false));
+    tab.title = 'Show the synth programmer';
+
+    dock.append(drawer, strip, tab);
     return dock;
   }
 
@@ -709,7 +720,14 @@ export class SynthPanel {
     this.state.open = open;
     this.el.classList.toggle('open', open);
     this.toggleBtn.textContent = open ? 'PROGRAMMER ▼' : 'PROGRAMMER ▲';
+    this.el.classList.toggle('folded', this.state.hidden);
     if (save) this.onChange();
+  }
+
+  private setHidden(hidden: boolean): void {
+    this.state.hidden = hidden;
+    if (hidden) this.state.open = false;   // reopening shows the strip first
+    this.setOpen(this.state.open);
   }
 
   private showWarning(text: string): void {

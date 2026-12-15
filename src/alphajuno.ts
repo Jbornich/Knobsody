@@ -96,6 +96,7 @@ export interface SynthState {
   values: Record<string, number>;  // param key -> value
   pinned: string[];                // keys shown in the performance strip
   open: boolean;                   // full programmer panel unfolded
+  hidden: boolean;                 // everything folded away (only a small tab)
   toneName: string;                // name shown in the display
   edited: boolean;                 // values changed since the tone was loaded
   group: ToneGroup;                // program selector state
@@ -113,7 +114,7 @@ export const SECTIONS = [...new Set(PARAMS.map(p => p.section))];
 export function defaultSynthState(): SynthState {
   return {
     portName: null, inPortName: null, channel: 1,
-    values: initValues(), pinned: [...DEFAULT_PINNED], open: false,
+    values: initValues(), pinned: [...DEFAULT_PINNED], open: false, hidden: false,
     toneName: 'INIT', edited: false,
     group: 'M', bank: 1, number: 1,
     patches: [], morphA: null, morphB: null, morph: 0,

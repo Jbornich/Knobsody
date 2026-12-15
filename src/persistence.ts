@@ -137,6 +137,7 @@ function sanitizeSynth(data: unknown): SynthState {
   st.portName = typeof s.portName === 'string' ? s.portName : null;
   st.channel = clampInt(s.channel, 1, 16, 1);
   st.open = s.open === true;
+  st.hidden = s.hidden === true;
   st.inPortName = typeof s.inPortName === 'string' ? s.inPortName : null;
   st.values = sanitizeValues(s.values);
   if (Array.isArray(s.pinned)) {
