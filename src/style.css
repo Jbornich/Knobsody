@@ -826,7 +826,7 @@ body { padding-bottom: var(--dock-h, 0px); }
   touch-action: none;
 }
 
-.synth-dock.open .strip-toggle { background: #E8A020; color: #1E1E1C; border-color: #E8A020; }
+.synth-dock.open .strip-toggle:not(.strip-hide) { background: #E8A020; color: #1E1E1C; border-color: #E8A020; }
 
 /* Full programmer: unfolds upwards from the strip, overlapping the sequencer
    (which keeps running underneath). */

@@ -1,20 +1,29 @@
 import type { ParamDef, Patch, SynthInstance, SynthProfile } from './types';
 
-// Storage key of a parameter in a given layer. Unlayered params use the bare
-// key, so Alpha Juno setups saved before the rack existed keep working.
-export function sk(p: ParamDef, layer: number): string {
-  return p.layered ? `${p.key}@${layer}` : p.key;
+// Slot index of a parameter for a UI layer: unlayered = 0, layered = the
+// layer, or the layer group for params shared by several layers (K4 DCF
+// pairs: S1/S2 -> 0, S3/S4 -> 1).
+export function slotIndex(p: ParamDef, layer: number): number {
+  return p.layered ? Math.floor(layer / (p.layerDiv ?? 1)) : 0;
 }
 
-export interface Slot { sk: string; p: ParamDef; layer: number; }
+// Storage key of a parameter for a UI layer. Unlayered params use the bare
+// key, so Alpha Juno setups saved before the rack existed keep working.
+export function sk(p: ParamDef, layer: number): string {
+  return p.layered ? `${p.key}@${slotIndex(p, layer)}` : p.key;
+}
 
-// Every stored value of a profile (layered params once per layer).
+export interface Slot { sk: string; p: ParamDef; layer: number; }   // layer = slot index
+
+// Every stored value of a profile (layered params once per slot).
 export function slots(profile: SynthProfile): Slot[] {
   const out: Slot[] = [];
   const n = profile.layers?.length ?? 1;
   for (const p of profile.params) {
-    if (p.layered) for (let l = 0; l < n; l++) out.push({ sk: sk(p, l), p, layer: l });
-    else out.push({ sk: p.key, p, layer: 0 });
+    if (p.layered) {
+      const div = p.layerDiv ?? 1;
+      for (let s = 0; s < Math.ceil(n / div); s++) out.push({ sk: `${p.key}@${s}`, p, layer: s });
+    } else out.push({ sk: p.key, p, layer: 0 });
   }
   return out;
 }
@@ -34,7 +43,7 @@ export const clampParam = (p: ParamDef, v: number) => Math.max(pmin(p), Math.min
 
 export function initValues(profile: SynthProfile): Record<string, number> {
   const v: Record<string, number> = {};
-  for (const s of slots(profile)) v[s.sk] = s.p.def;
+  for (const s of slots(profile)) v[s.sk] = s.p.slotDefs?.[s.layer] ?? s.p.def;
   return v;
 }
 
@@ -43,7 +52,8 @@ export function sanitizeValues(profile: SynthProfile, data: unknown): Record<str
   const out: Record<string, number> = {};
   for (const s of slots(profile)) {
     const raw = src[s.sk];
-    out[s.sk] = typeof raw === 'number' && Number.isFinite(raw) ? clampParam(s.p, raw) : s.p.def;
+    out[s.sk] = typeof raw === 'number' && Number.isFinite(raw)
+      ? clampParam(s.p, raw) : (s.p.slotDefs?.[s.layer] ?? s.p.def);
   }
   return out;
 }
@@ -100,11 +110,11 @@ export function varyTone(
 }
 
 // Interpolate every tone value from A to B; stepped params switch at the
-// midpoint, CC performance controls are left alone.
+// midpoint; CC performance controls and dump-only params are left alone.
 export function morphTone(profile: SynthProfile, a: Patch, b: Patch, t: number): Record<string, number> {
   const out: Record<string, number> = {};
   for (const s of slots(profile)) {
-    if (s.p.cc) continue;
+    if (s.p.cc || s.p.dumpOnly) continue;   // only live-sendable params glide
     const va = a.values[s.sk] ?? s.p.def;
     const vb = b.values[s.sk] ?? s.p.def;
     out[s.sk] = Math.round(va + (vb - va) * t);

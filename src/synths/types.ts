@@ -17,10 +17,13 @@ export interface ParamDef {
   min?: number;         // default 0 (display/stored value, e.g. -50)
   max: number;
   def: number;          // init value (double-tap reset)
+  slotDefs?: number[];  // per-slot init values (e.g. only source 1 audible)
   num: number;          // profile-specific address (IPR number, CC, param id)
   cc?: boolean;         // plain Control Change (not part of morph/random)
   ccScale?: number;     // CC switches: sent = v * ccScale
   layered?: boolean;    // exists once per layer (timbre / source)
+  layerDiv?: number;    // layered per group of layers (K4 DCF: 2 = one per source pair)
+  dumpOnly?: boolean;   // no live message exists: changes go out as a whole-tone dump
   format?: (v: number) => string;
 }
 
@@ -54,15 +57,25 @@ export interface SynthProfile {
   defaultPinned: string[];
   defaultLocks: string[];
   programs: ProgramLayout;
-  // One parameter change -> MIDI messages. layer is 0-based (0 if unlayered).
-  encode(p: ParamDef, value: number, layer: number, channel: number): number[][];
-  // Parse a message from the synth (already known to be SysEx). null = ignore.
-  parse(data: Uint8Array, channel: number): Incoming | null;
+  // One parameter change -> MIDI messages. slot is the 0-based layer slot
+  // (source / timbre / DCF pair; 0 if unlayered).
+  encode(p: ParamDef, value: number, slot: number, channel: number): number[][];
+  // Parse a message from the synth (anything but Program Change). ctx is
+  // per-synth scratch state (e.g. last raw dump, timbre select). null = ignore.
+  parse(data: Uint8Array, channel: number, ctx: VoiceCtx): Incoming | null;
   // Ask the synth for its current tone (if it supports dump requests).
-  dumpRequest?(channel: number): number[];
+  dumpRequest?(inst: SynthInstance): number[];
+  // The whole tone as one message (bulk recall / dump-only params).
+  toneDump?(values: Record<string, number>, inst: SynthInstance, ctx: VoiceCtx): number[];
   // Make a random tone usable (audible). isFree(sk) = not locked.
   guard?(values: Record<string, number>, isFree: (sk: string) => boolean, layers: number): void;
   notes?: string;                  // hint shown in the programmer
+}
+
+// Per-synth runtime scratch state owned by the profile (not persisted).
+export interface VoiceCtx {
+  base?: Uint8Array;                  // last raw tone data received from the synth
+  [k: string]: unknown;
 }
 
 export interface Patch {

@@ -93,6 +93,28 @@ Global transport: RUN/STOP, a global STEP, a tap-tempo BPM readout,
 clock-out port selection, and fullscreen (scales to fit, 2 columns for 5+
 tracks).
 
+## Synth Programmer
+
+A PG-300-style programmer docked at the bottom of the window, for synths with
+few hands-on controls. Details in [SPEC.md](SPEC.md#synth-programmer-pg-300-inspired-multi-synth).
+
+- **Supported synths:** Roland Alpha Juno 1/2, Kawai K4 / K4r (single mode).
+  Several synths at once, one tab each (**+** adds, **✕** removes); each tab
+  has its own synth type, OUT/IN port and channel.
+- **Performance strip** (always visible): MORPH, source/timbre selector and
+  the faders you pinned with **◆** in the programmer.
+- **PROGRAMMER ▲** unfolds every parameter over the sequencer.
+  **HIDE ▼** folds everything away to a small **SYNTH ▲** tab.
+- **PROGRAM** selects tones on the synth; **LIBRARY** stores your own named
+  patches with the setup; **SET A / SET B** + the MORPH fader glide between
+  two sounds; **RANDOM / VARY** with per-section **LOCK**.
+- **MIDI IN** (optional) lets the faders follow the synth.
+
+Synth settings: Alpha Juno **MIDI EXCL = ON**; K4/K4r **RCV EXCL = ON**.
+The browser must be allowed SysEx access. Not yet verified on hardware:
+Alpha Juno program-change mapping, K4 DCF-pair addressing and source-mute
+polarity (see SPEC.md).
+
 ## Milestones
 
 - [x] **M1** — MIDI out, lookahead scheduler, one 8-step track (knobs + LEDs)

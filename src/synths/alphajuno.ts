@@ -4,7 +4,7 @@
 // The synth needs MIDI EXCL on. It transmits its whole tone (APR) when a tone
 // is selected on its own panel:
 //   F0 41 35 0n 23 20 01 <36 params in IPR order> <up to 10 name chars> F7
-import type { ParamDef, SynthProfile, Incoming } from './types';
+import type { ParamDef, SynthProfile, Incoming, VoiceCtx } from './types';
 import { gridProgram, gridFromProgram } from './common';
 
 const ENV_MODE = (v: number) => String(v + 1);
@@ -103,7 +103,8 @@ export const alphaJuno: SynthProfile = {
     return [[0xf0, 0x41, 0x36, ch, 0x23, 0x20, 0x01, p.num & 0x7f, v & 0x7f, 0xf7]];
   },
 
-  parse(d, channel): Incoming | null {
+  parse(d: Uint8Array, channel: number, _ctx: VoiceCtx): Incoming | null {
+    if (d[0] !== 0xf0) return null;
     if (d.length < 10 || d[1] !== 0x41 || d[4] !== 0x23 || d[5] !== 0x20 || d[6] !== 0x01) return null;
     if ((d[3] & 0x0f) !== channel - 1) return null;
     const end = d[d.length - 1] === 0xf7 ? d.length - 1 : d.length;

@@ -107,55 +107,102 @@ for live standalone use with hardware synthesizers. Desktop only, Chrome/Edge
 - Enumerate outputs on load; per-track selectors for output port and channel
   (1–16). Handle `statechange` for hot-plugging interfaces (the user runs a
   multi-port USB MIDI interface).
-- Request access WITH sysex (needed by the Alpha Juno programmer). If SysEx
-  is refused, fall back to plain MIDI access so the sequencer still works;
-  the programmer then shows a warning and only its CC controls work.
+- Request access WITH sysex (needed by the Synth Programmer). If SysEx is
+  refused, fall back to plain MIDI access so the sequencer still works; the
+  programmer then shows a warning and only program change + CC controls work.
 
-### Alpha Juno programmer (PG-300-inspired)
+### Synth Programmer (PG-300-inspired, multi-synth)
+Rollback point before the multi-synth work: git tag `pre-synth-programmer`.
+
+**Layout**
 - Docked at the bottom of the window, outside the fullscreen-scaled #app
   (the fullscreen fit reserves its height). Light grey faceplate, dark
-  section bands, black fader caps — styled after the PG-300 programmer.
-- Always-visible **performance strip**: own output port + channel selector,
-  a row of pinned faders, and a PROGRAMMER toggle.
+  section bands, black fader caps — styled after Roland's PG-300.
+- Always-visible **performance strip** (exactly one programmer row tall):
+  rack tabs, synth type, OUT / IN port, channel; then MORPH, the layer
+  selector (multi-layer synths) and the pinned faders framed in their
+  sections; PROGRAMMER ▲ and HIDE ▼ on the right.
+- **HIDE ▼** folds everything away to a small floating SYNTH ▲ tab
+  (no layout height — maximum room for the sequencer).
 - **Programmer drawer** unfolds upwards over the sequencer (which keeps
-  running) with every tone parameter, grouped DCO / HPF / VCF / VCA / LFO /
-  ENV / CHORUS / CTRL. A ◆ button under each fader pins it to the strip.
-  SEND ALL pushes the whole patch (the synth cannot report its current
-  patch); INIT resets to a basic init patch.
-- Tone parameters are sent as SysEx IPR: `F0 41 36 0n 23 20 01 pp vv F7`
-  (synth needs MIDI EXCL on). MOD (CC1), PORTA time (CC5), PORTA on/off
-  (CC65) and VOLUME (CC7) are CCs.
+  running): PROGRAM · LIBRARY · RANDOM on top, then every parameter.
+  ◆ under a fader pins it to the strip (◆ in the strip unpins).
+  SEND ALL pushes the whole tone; INIT loads the profile's init tone.
+
+**Rack**
+- Several synths at once, one tab each (+ adds, ✕ removes). Each has its
+  own type, ports, channel, values, pins, morph slots, locks and layer.
+  Background tabs keep syncing from their MIDI IN.
+- Changing a tab's synth type keeps ports + channel, resets the rest.
+- The patch LIBRARY is per synth type and shared by tabs of that type.
+
+**Profiles** (`src/synths/`): one module per synth describing its params
+(section, label, range incl. negative display ranges, per-layer or
+per-layer-pair), how a value becomes MIDI, how replies are parsed, the
+program selector layout, dump request, whole-tone dump and RANDOM guards.
+UI, sender, library, morph and randomizer are generic.
+- Shared section order so every synth reads alike: COMMON → OSC → MIXER →
+  FILTER → AMP → (ENV | FILTER EG, AMP EG) → LFO → VIBRATO → PATCH → FX →
+  CTRL.
+- Layered synths (K4 sources S1–S4, microKORG timbres): layer buttons
+  (+ ALL) choose what the faders edit; layered section titles show it
+  ("FILTER · S2"). ALL writes every layer; faders show the first.
+
+**Sending**
 - Faders: relative vertical drag (no value jumps), multi-touch per
   pointerId, Shift = fine, double-tap = default value.
-- Sending is throttled: changes coalesce per parameter (latest value wins)
-  and drain at most 3 messages per 25 ms, so faders cannot flood a DIN link
-  and delay sequencer notes. Live control messages are sent immediately
-  and never go through the lookahead scheduler.
-- Values, pins, port/channel and open state persist with the rest of the
-  setup (localStorage + JSON export).
-- **PROGRAM**: backlit-LCD style display (`M-14* NAME`, `*` = edited) and a
-  PRESET/MEMORY + BANK 1–8 + NUMBER 1–8 selector like the synth's panel; a
-  NUMBER press sends Program Change. Mapping (UNVERIFIED on hardware):
-  PC 0–63 = MEMORY M-11..M-88, 64–127 = PRESET T-11..T-88, bank-major —
-  one constant (`GROUP_PC_OFFSET`) to adjust. After a PC the faders no
-  longer describe the sound until synced or re-sent.
-- **LIBRARY**: Knobsody's own named patches (saved in the setup JSON).
-  Tap = recall and send; SAVE under an existing name overwrites; DELETE
-  removes the selected patch. SET A / SET B store the current sound as
-  morph slots.
-- **MORPH** (always first in the strip): one fader interpolates every tone
-  parameter from A to B (stepped params switch at the midpoint; CC
-  controls untouched). Only changed values are sent. A/B buttons jump to
-  either end.
-- **RANDOM / VARY**: a new tone with musical guards (VCA/filter open
-  enough, attack peak high, at least one waveform) or a small nudge of
-  the current one. Per-section LOCK buttons (CTRL locked by default).
-- **MIDI IN sync** (optional input port): the synth transmits its tone
-  as an APR SysEx (`F0 41 35 0n 23 20 01` + 36 params in IPR order + up to
-  10 name chars, 6-bit charset A–Z a–z 0–9 space -) when a tone is
-  selected on its panel (MIDI EXCL on). Incoming APR/IPR/PC update faders
-  and display without sending anything back. Received Program Change is
-  not known to trigger an APR.
+- Changes coalesce per parameter (latest value wins) and drain within a
+  byte budget of 32 bytes per 25 ms, so faders cannot flood a DIN link and
+  delay sequencer notes. Live control messages are sent immediately and
+  never go through the lookahead scheduler.
+- Bulk changes (patch recall, INIT, RANDOM, VARY, SEND ALL) go out as one
+  whole-tone dump when the profile has one; parameters marked dump-only
+  (no live message exists) trigger a debounced (300 ms) dump.
+
+**Program / library / morph / random**
+- **PROGRAM**: LCD-style display (`location* NAME`, `*` = edited) and a
+  group / BANK / NUMBER selector shaped by the profile (keys wrap at 8);
+  a NUMBER press sends the program select messages. After it, profiles
+  with a dump request ask the synth for the new tone (needs MIDI IN);
+  otherwise the faders are unsynced until the tone is re-sent or synced.
+- **LIBRARY**: named Knobsody patches (setup JSON). Tap = recall and send;
+  SAVE under an existing name overwrites; DELETE removes the selected one.
+  SET A / SET B store the current sound as morph slots.
+- **MORPH** (first in the strip): interpolates every live-sendable tone
+  parameter from A to B (stepped params switch at the midpoint; CC and
+  dump-only params untouched). Only changed values are sent.
+- **RANDOM / VARY**: new tone with per-synth musical guards, or a small
+  nudge. Per-section LOCK buttons (CTRL locked by default).
+- **MIDI IN sync**: incoming tone data / parameter changes / Program
+  Change update faders and display without sending anything back.
+
+**Roland Alpha Juno 1/2** (`alphajuno.ts`)
+- Live: SysEx IPR `F0 41 36 0n 23 20 01 pp vv F7` (MIDI EXCL on); MOD
+  (CC1), PORTA time (CC5), PORTA on/off (CC65), VOLUME (CC7).
+- Sync: the synth transmits APR (`F0 41 35 0n 23 20 01` + 36 params in IPR
+  order + up to 10 name chars, 6-bit charset A–Z a–z 0–9 space -) when a
+  tone is selected on its own panel; no dump request exists.
+- Program: MEMORY/PRESET × BANK 1–8 × NUMBER 1–8. Mapping UNVERIFIED:
+  PC 0–63 = M-11..M-88, 64–127 = T-11..T-88.
+
+**Kawai K4 / K4r, single mode** (`k4.ts`, from Kawai's MIDI
+implementation 8908M + correction sheet 8909E)
+- Live: parameter send `F0 40 0n 10 00 04 <P#> <000 0ss d> <vvvvvvv> F7`
+  (ss = source; d = value bit 7, wave only). Bipolar params are unsigned
+  offsets (raw = display − min). RCV EXCL = ON.
+- Layers: sources S1–S4; FILTER and FILTER EG are per DCF pair (S1/S2,
+  S3/S4), sent with ss = 0 / 2 (Edisyn's reading — UNVERIFIED).
+- Whole tone: edit-buffer write `F0 40 0n 23 00 04 00 00 s0..s130 F7`
+  (not stored), checksum s130 = (0xA5 + s0..s129) & 0x7F. Source mutes
+  (s14) have no parameter number: kept from the last received dump,
+  otherwise 0 (Edisyn: 0 = not muted; Kawai's doc says the opposite —
+  UNVERIFIED).
+- Sync: the K4 never transmits edits and cannot dump its edit buffer.
+  After a program change the app requests the stored single
+  (`F0 40 0n 00 00 04 <00 int|02 card> <0–63> F7`; reply func 20H).
+- Program: INTERNAL/CARD (`F0 40 0n 30 00 04 <00|02> F7`) + PC 0–63 =
+  A-1..D-16.
+
 
 ### Persistence
 - Autosave full app state (tracks, steps, tempo, port/channel choices) to
@@ -260,8 +307,8 @@ Randomize / Undo / Step action column to the right of the steps.
   `msedge --kiosk https://<username>.github.io/knobsody/`.
 
 ## Non-goals (v1)
-- External clock sync (slave mode), MIDI input (except the Alpha Juno
-  programmer's tone sync), CC sequencing,
+- External clock sync (slave mode), MIDI input (except the Synth
+  Programmer's tone sync), CC sequencing,
   per-step velocity, per-step probability (probability is per-track),
   manual quantize-on-turn for knobs
   (the scale selector drives Randomize and re-quantizes the sequence on

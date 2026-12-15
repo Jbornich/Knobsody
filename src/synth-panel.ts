@@ -5,7 +5,7 @@ import {
   sk, slotOf, initValues, sectionsOf, newInstance, randomTone, varyTone, morphTone, pmin,
 } from './synths/common';
 import type {
-  ParamDef, Patch, RackState, SynthInstance, SynthProfile, Incoming,
+  ParamDef, Patch, RackState, SynthInstance, SynthProfile, Incoming, VoiceCtx,
 } from './synths/types';
 
 // ── Throttled sender ──────────────────────────────────────────────────────
@@ -61,6 +61,8 @@ class Voice {
   input: MIDIInput | null = null;
   sender: ParamSender;
   programKnown = true;
+  ctx: VoiceCtx = {};          // profile scratch state (last dump, timbre select)
+  private dumpTimer: ReturnType<typeof setTimeout> | null = null;
   private listener = (e: Event) => {
     const data = (e as MIDIMessageEvent).data;
     if (data) this.onMessage(this, data);
@@ -81,9 +83,27 @@ class Voice {
     inp?.addEventListener('midimessage', this.listener);
   }
 
+  // Send the whole tone as one message (bulk recall, or debounced after a
+  // dump-only parameter changed). Returns false if the synth has no dump.
+  sendTone(): boolean {
+    const dump = this.profile.toneDump;
+    if (!dump) return false;
+    this.sender.clear();
+    if (this.dumpTimer) { clearTimeout(this.dumpTimer); this.dumpTimer = null; }
+    try { this.output?.send(dump(this.inst.values, this.inst, this.ctx)); } catch { /* port gone */ }
+    return true;
+  }
+
+  // Dump-only parameters: coalesce a burst of changes into one dump.
+  scheduleTone(): void {
+    if (this.dumpTimer) clearTimeout(this.dumpTimer);
+    this.dumpTimer = setTimeout(() => { this.dumpTimer = null; this.sendTone(); }, 300);
+  }
+
   dispose(): void {
     this.bindInput(null);
     this.sender.clear();
+    if (this.dumpTimer) clearTimeout(this.dumpTimer);
   }
 }
 
@@ -198,7 +218,7 @@ export class SynthRack {
     const sendAll = this.button('SEND ALL', 'pg-btn', () => this.sendAll());
     sendAll.title = 'Send every parameter to the synth';
     const init = this.button('INIT', 'pg-btn', () => {
-      this.applyValues(this.voice, initValues(this.profile), { send: true, edited: false, name: 'INIT' });
+      this.applyValues(this.voice, initValues(this.profile), { send: true, bulk: true, edited: false, name: 'INIT' });
     });
     head.append(this.drawerTitle, this.drawerHint, sendAll, init);
     this.drawerTop = document.createElement('div');
@@ -449,11 +469,11 @@ export class SynthRack {
     const rand = this.section('RANDOM', 'pg-stack');
     const random = this.button('RANDOM', 'pg-btn', () => {
       this.applyValues(this.voice, randomTone(this.profile, this.inst.values, this.inst.locks),
-        { send: true, edited: true, name: 'RANDOM' });
+        { send: true, bulk: true, edited: true, name: 'RANDOM' });
     });
     const vary = this.button('VARY', 'pg-btn', () => {
       this.applyValues(this.voice, varyTone(this.profile, this.inst.values, this.inst.locks),
-        { send: true, edited: true });
+        { send: true, bulk: true, edited: true });
     });
     random.title = 'A new random tone (locked sections are kept)';
     vary.title = 'Nudge the current tone a little';
@@ -614,11 +634,12 @@ export class SynthRack {
   // A fader moved by the user: writes the edited layer (or all layers).
   private setParam(p: ParamDef, v: number, source?: Fader): void {
     const n = this.profile.layers?.length ?? 1;
-    const targets = p.layered ? (this.inst.layer < 0 ? [...Array(n).keys()] : [this.inst.layer]) : [0];
-    for (const l of targets) {
-      const key = sk(p, l);
+    const layers = this.inst.layer < 0 ? [...Array(n).keys()] : [this.inst.layer];
+    // Distinct storage keys (ALL on a pair-shared param hits each pair once).
+    for (const key of new Set(layers.map(l => sk(p, l)))) {
       this.inst.values[key] = v;
-      this.voice.sender.enqueue(key, v);
+      if (p.dumpOnly) this.voice.scheduleTone();
+      else this.voice.sender.enqueue(key, v);
     }
     for (const f of this.faders.get(p.key) ?? []) if (f !== source) f.setValue(v);
     if (!p.cc) this.inst.edited = true;
@@ -631,16 +652,24 @@ export class SynthRack {
   private applyValues(
     voice: Voice,
     values: Record<string, number>,
-    opts: { send: boolean; edited: boolean; name?: string },
+    opts: { send: boolean; edited: boolean; name?: string; bulk?: boolean },
   ): void {
     const inst = voice.inst;
-    for (const [key, v] of Object.entries(values)) {
-      if (v === inst.values[key] || !slotOf(voice.profile, key)) continue;
-      inst.values[key] = v;
-      if (opts.send) voice.sender.enqueue(key, v);
-    }
-    inst.edited = opts.edited;
     if (opts.name !== undefined) inst.toneName = opts.name;
+    // Bulk changes go out as one whole-tone dump when the synth has one.
+    const asDump = opts.send && opts.bulk && !!voice.profile.toneDump;
+    let dumpNeeded = false;
+    for (const [key, v] of Object.entries(values)) {
+      const slot = slotOf(voice.profile, key);
+      if (v === inst.values[key] || !slot) continue;
+      inst.values[key] = v;
+      if (!opts.send || asDump) continue;
+      if (slot.p.dumpOnly) dumpNeeded = true;
+      else voice.sender.enqueue(key, v);
+    }
+    if (asDump) voice.sendTone();
+    else if (dumpNeeded) voice.scheduleTone();
+    inst.edited = opts.edited;
     if (voice === this.voice) {
       this.refreshFaders();
       this.refreshDisplay();
@@ -656,7 +685,11 @@ export class SynthRack {
   }
 
   private sendAll(): void {
-    for (const [key, v] of Object.entries(this.inst.values)) this.voice.sender.enqueue(key, v);
+    if (!this.voice.sendTone()) {
+      for (const [key, v] of Object.entries(this.inst.values)) {
+        if (!slotOf(this.profile, key)?.p.dumpOnly) this.voice.sender.enqueue(key, v);
+      }
+    }
     this.setStatus('Sent all parameters');
   }
 
@@ -704,7 +737,7 @@ export class SynthRack {
     const req = this.profile.dumpRequest;
     if (req && voice.output && voice.input) {
       // Ask the synth for the new tone so the faders follow automatically.
-      setTimeout(() => { try { voice.output?.send(req(inst.channel)); } catch { /* ignore */ } }, 200);
+      setTimeout(() => { try { voice.output?.send(req(inst)); } catch { /* ignore */ } }, 250);
       this.setStatus('Program sent — requesting tone data…');
     } else if (voice.input) {
       this.setStatus('Program sent — select the tone on the synth to sync faders');
@@ -747,8 +780,7 @@ export class SynthRack {
       this.onChange();
       return;
     }
-    if (d[0] !== 0xf0) return;
-    const msg: Incoming | null = voice.profile.parse(d, inst.channel);
+    const msg: Incoming | null = voice.profile.parse(d, inst.channel, voice.ctx);
     if (!msg) return;
     if (msg.type === 'tone') {
       voice.programKnown = true;
@@ -795,7 +827,7 @@ export class SynthRack {
     if (!patch) return;
     this.selectedPatch = i;
     this.voice.programKnown = true;
-    this.applyValues(this.voice, patch.values, { send: true, edited: false, name: patch.name });
+    this.applyValues(this.voice, patch.values, { send: true, bulk: true, edited: false, name: patch.name });
     this.refreshLibrary();
     this.setStatus(`Loaded "${patch.name}"`);
   }
