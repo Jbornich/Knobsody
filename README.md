@@ -109,12 +109,15 @@ few hands-on controls. Details in [SPEC.md](SPEC.md#synth-programmer-pg-300-insp
 - **PROGRAM** selects tones on the synth; **LIBRARY** stores your own named
   patches with the setup; **SET A / SET B** + the MORPH fader glide between
   two sounds; **RANDOM / VARY** with per-section **LOCK**.
-- **MIDI IN** (optional) lets the faders follow the synth.
+- **MIDI IN** (optional) lets the faders follow the synth. Synths that
+  cannot be asked for their tone (Alpha Juno) **learn** each tone you
+  select on the synth itself; after that, selecting it from PROGRAM shows
+  its name and faders too.
 
 Synth settings: Alpha Juno **MIDI EXCL = ON**; microKORG **MIDI FILTER
 SystemEx + Control Change enabled**; K4/K4r **RCV EXCL = ON**.
-The browser must be allowed SysEx access. Not yet verified on hardware:
-Alpha Juno program-change mapping, K4 DCF-pair addressing and source-mute
+The browser must be allowed SysEx access. Alpha Juno is tested on
+hardware. Not yet verified: K4 DCF-pair addressing and source-mute
 polarity, microKORG dump behaviour during playback (see SPEC.md).
 
 ## Milestones

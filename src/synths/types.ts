@@ -101,6 +101,10 @@ export interface SynthInstance {
   morph: number;                   // 0..127
   locks: string[];                 // sections RANDOM/VARY keep
   layer: number;                   // edited layer; -1 = ALL layers at once
+  // Tones learned from the synth, keyed by program location ("M-11"). Used by
+  // synths without a dump request: selecting a learned location from the app
+  // restores its name and faders.
+  tones: Record<string, Patch>;
 }
 
 export interface RackState {

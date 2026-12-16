@@ -163,8 +163,13 @@ UI, sender, library, morph and randomizer are generic.
 - **PROGRAM**: LCD-style display (`location* NAME`, `*` = edited) and a
   group / BANK / NUMBER selector shaped by the profile (keys wrap at 8);
   a NUMBER press sends the program select messages. After it, profiles
-  with a dump request ask the synth for the new tone (needs MIDI IN);
-  otherwise the faders are unsynced until the tone is re-sent or synced.
+  with a dump request ask the synth for the new tone (needs MIDI IN).
+  Profiles without one use **learned tones**: every whole tone the synth
+  sends within 1 s of its own Program Change (either order) is stored per
+  instance under its location (`tones`, saved with the setup); selecting
+  that location from the app restores name and faders without sending.
+  An unlearned location leaves the faders unsynced until the tone is
+  selected once on the synth.
 - **LIBRARY**: named Knobsody patches (setup JSON). Tap = recall and send;
   SAVE under an existing name overwrites; DELETE removes the selected one.
   SET A / SET B store the current sound as morph slots.
@@ -181,9 +186,12 @@ UI, sender, library, morph and randomizer are generic.
   (CC1), PORTA time (CC5), PORTA on/off (CC65), VOLUME (CC7).
 - Sync: the synth transmits APR (`F0 41 35 0n 23 20 01` + 36 params in IPR
   order + up to 10 name chars, 6-bit charset A–Z a–z 0–9 space -) when a
-  tone is selected on its own panel; no dump request exists.
-- Program: MEMORY/PRESET × BANK 1–8 × NUMBER 1–8. Mapping UNVERIFIED:
-  PC 0–63 = M-11..M-88, 64–127 = T-11..T-88.
+  tone is selected on its own panel; no dump request exists (APR is not
+  sent on a received Program Change — hence learned tones).
+- Program: MEMORY/PRESET × BANK 1–8 × NUMBER 1–8: PC 0–63 = M-11..M-88,
+  64–127 = T-11..T-88 (verified on hardware).
+- Verified on hardware: IPR live params, CCs, APR sync, program select,
+  RANDOM/VARY/INIT/library recall, timing during playback.
 
 **Kawai K4 / K4r, single mode** (`k4.ts`, from Kawai's MIDI
 implementation 8908M + correction sheet 8909E)

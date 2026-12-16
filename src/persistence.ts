@@ -199,6 +199,12 @@ function sanitizeInstance(data: unknown): SynthInstance | null {
   }
   const nLayers = profile.layers?.length ?? 0;
   inst.layer = nLayers ? clampInt(s.layer, -1, nLayers - 1, -1) : 0;
+  if (typeof s.tones === 'object' && s.tones !== null) {
+    for (const [loc, t] of Object.entries(s.tones as Record<string, unknown>).slice(0, 512)) {
+      const patch = sanitizePatch(profile, t);
+      if (patch && loc.length <= 16) inst.tones[loc] = patch;
+    }
+  }
   return inst;
 }
 

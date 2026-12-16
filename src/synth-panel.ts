@@ -17,6 +17,9 @@ import type {
 // scheduler.
 const TICK_MS = 25;
 const BYTES_PER_TICK = 32;
+// A tone from the synth is learned for a location only if it arrives this
+// close to the synth's Program Change (in either order).
+const LEARN_WINDOW_MS = 1000;
 
 class ParamSender {
   private pending = new Map<string, number>();
@@ -61,6 +64,8 @@ class Voice {
   input: MIDIInput | null = null;
   sender: ParamSender;
   programKnown = true;
+  lastPcAt = -Infinity;        // when the synth last sent a Program Change
+  lastTone: { values: Record<string, number>; name: string; at: number } | null = null;
   ctx: VoiceCtx = {};          // profile scratch state (last dump, timbre select)
   private dumpTimer: ReturnType<typeof setTimeout> | null = null;
   private listener = (e: Event) => {
@@ -733,14 +738,24 @@ export class SynthRack {
     voice.programKnown = false;
     inst.toneName = '';
     inst.edited = false;
-    this.refreshProgram();
     const req = this.profile.dumpRequest;
+    const learned = req ? undefined : inst.tones[this.profile.programs.format(inst.group, inst.bank, number)];
+    if (learned) {
+      // No dump request exists: restore the tone learned earlier from the synth.
+      voice.programKnown = true;
+      this.applyValues(voice, learned.values, { send: false, edited: false, name: learned.name });
+      this.refreshProgram();
+      this.setStatus('Program sent — tone restored from learned data');
+      this.onChange();
+      return;
+    }
+    this.refreshProgram();
     if (req && voice.output && voice.input) {
       // Ask the synth for the new tone so the faders follow automatically.
       setTimeout(() => { try { voice.output?.send(req(inst)); } catch { /* ignore */ } }, 250);
       this.setStatus('Program sent — requesting tone data…');
     } else if (voice.input) {
-      this.setStatus('Program sent — select the tone on the synth to sync faders');
+      this.setStatus('Program sent — select it once on the synth to learn it');
     } else {
       this.setStatus('Program sent — faders not synced (no MIDI IN)');
     }
@@ -776,6 +791,11 @@ export class SynthRack {
       inst.group = pos.group;
       inst.bank = pos.bank;
       inst.number = pos.number;
+      voice.lastPcAt = performance.now();
+      // The tone arrived just before its Program Change: learn it now.
+      const t = voice.lastTone;
+      voice.lastTone = null;
+      if (t && voice.lastPcAt - t.at < LEARN_WINDOW_MS) this.learnTone(voice, t.values, t.name);
       if (voice === this.voice) this.refreshProgram();
       this.onChange();
       return;
@@ -784,11 +804,30 @@ export class SynthRack {
     if (!msg) return;
     if (msg.type === 'tone') {
       voice.programKnown = true;
-      this.applyValues(voice, msg.values, { send: false, edited: false, name: msg.name || 'FROM SYNTH' });
+      const name = msg.name || 'FROM SYNTH';
+      this.applyValues(voice, msg.values, { send: false, edited: false, name });
       if (voice === this.voice) this.setStatus('Synced from synth');
+      const now = performance.now();
+      if (now - voice.lastPcAt < LEARN_WINDOW_MS) {
+        voice.lastTone = null;
+        this.learnTone(voice, msg.values, name);
+      } else {
+        voice.lastTone = { values: { ...msg.values }, name, at: now };
+      }
     } else {
       this.applyValues(voice, { [msg.sk]: msg.value }, { send: false, edited: true });
     }
+  }
+
+  // Remember a tone the synth sent for its current location. Only for synths
+  // without a dump request; the others are asked on every program change.
+  private learnTone(voice: Voice, values: Record<string, number>, name: string): void {
+    if (voice.profile.dumpRequest) return;
+    const inst = voice.inst;
+    const loc = voice.profile.programs.format(inst.group, inst.bank, inst.number);
+    inst.tones[loc] = { name, values: { ...values } };
+    if (voice === this.voice) this.setStatus(`Synced from synth — learned ${loc}`);
+    this.onChange();
   }
 
   // ── Library ──────────────────────────────────────────────────────────────

@@ -70,6 +70,7 @@ export function newInstance(profile: SynthProfile): SynthInstance {
     toneName: 'INIT', edited: false, group: g, bank: 1, number: 1,
     morphA: null, morphB: null, morph: 0,
     locks: [...profile.defaultLocks], layer: profile.layers ? -1 : 0,
+    tones: {},
   };
 }
 
