@@ -12,9 +12,12 @@
   go in the same commit as the code.
 - Current status: milestones 1–7 implemented (see README). Hardware timing
   test passed. Synth Programmer (multi-synth rack, profiles in
-  src/synths/): Alpha Juno (tested on hardware; learned-tone cache for
-  program select awaits re-test), Korg microKORG and Kawai K4/K4r (not
-  tested on hardware yet). Rollback tag before the multi-synth work:
+  src/synths/): Alpha Juno (tested on hardware: live params, CCs, sync,
+  program select, learned tones via NUMBER; awaiting re-test: learned
+  tones via BANK and MEMORY/PRESET presses, P-xx preset naming and the
+  T→P setup migration), Korg microKORG and Kawai K4/K4r (not tested on
+  hardware yet). Live rig: Linux, Chrome in kiosk mode — the programmer
+  fits the screen there. Rollback tag before the multi-synth work:
   `pre-synth-programmer`. Known deferred issue: a minor timing hiccup may
   occur while controls are being operated during playback — to revisit
   later.

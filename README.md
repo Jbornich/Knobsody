@@ -33,6 +33,19 @@ kiosk mode (HTTPS, so the MIDI permission is remembered):
 msedge --kiosk https://jbornich.github.io/Knobsody/
 ```
 
+On Linux with Chrome (binary `google-chrome`, `chromium` or
+`chromium-browser`), close all Chrome windows first (otherwise `--kiosk` is
+ignored) and run:
+
+```
+google-chrome --kiosk https://jbornich.github.io/Knobsody/
+```
+
+To start it at login, put that command in the `Exec=` line of
+`~/.config/autostart/knobsody.desktop` (`[Desktop Entry]`,
+`Type=Application`, `Name=Knobsody`). Alt+F4 leaves kiosk mode. The open
+programmer fits the screen in kiosk mode.
+
 You need to be online to load the page; after that it runs locally in the
 browser. Saved state (localStorage) is tied to this URL + browser, so use
 **Export / Import** to move a setup between machines.
