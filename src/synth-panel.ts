@@ -415,10 +415,11 @@ export class SynthRack {
     if (pl.groups.length > 1) {
       const groupRow = this.row();
       for (const g of pl.groups) {
+        // A group press (MEMORY/PRESET, INT/CARD…) selects that group's
+        // program at the current BANK/NUMBER at once, like a BANK press.
         const b = this.button(g.label, 'pg-btn pg-group', () => {
           this.inst.group = g.id;
-          this.refreshProgram();
-          this.onChange();
+          this.selectProgram(this.inst.number);
         });
         this.groupBtns.set(g.id, b);
         groupRow.appendChild(b);
