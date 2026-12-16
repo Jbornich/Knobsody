@@ -75,8 +75,9 @@ export function decodeToneName(bytes: ArrayLike<number>): string {
   return s.trimEnd();
 }
 
-// UNVERIFIED on hardware: PC 0–63 = MEMORY M-11..M-88, 64–127 = PRESET T-11..T-88.
-const GROUPS = ['M', 'T'];
+// Verified on hardware: PC 0–63 = MEMORY M-11..M-88, 64–127 = PRESET P-11..P-88
+// (as the synth's display shows them).
+const GROUPS = ['M', 'P'];
 
 export const alphaJuno: SynthProfile = {
   id: 'alphajuno',
@@ -89,7 +90,7 @@ export const alphaJuno: SynthProfile = {
   notes: 'Synth: MIDI EXCL = ON. Selecting a tone on the synth syncs the faders (needs MIDI IN).',
 
   programs: {
-    groups: [{ id: 'M', label: 'MEMORY' }, { id: 'T', label: 'PRESET' }],
+    groups: [{ id: 'M', label: 'MEMORY' }, { id: 'P', label: 'PRESET' }],
     banks: 8, numbers: 8, bankLabel: 'BANK', numberLabel: 'NUMBER',
     format: (g, b, n) => `${g}-${b}${n}`,
     messages: (g, b, n, ch) => [[0xc0 | ((ch - 1) & 15), gridProgram(g, b, n, GROUPS, 8, 8)]],

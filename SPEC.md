@@ -191,7 +191,7 @@ UI, sender, library, morph and randomizer are generic.
   tone is selected on its own panel; no dump request exists (APR is not
   sent on a received Program Change — hence learned tones).
 - Program: MEMORY/PRESET × BANK 1–8 × NUMBER 1–8: PC 0–63 = M-11..M-88,
-  64–127 = T-11..T-88 (verified on hardware).
+  64–127 = P-11..P-88 (verified on hardware; as the synth displays them).
 - Verified on hardware: IPR live params, CCs, APR sync, program select,
   RANDOM/VARY/INIT/library recall, timing during playback.
 

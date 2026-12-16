@@ -188,7 +188,10 @@ function sanitizeInstance(data: unknown): SynthInstance | null {
   }
   if (typeof s.toneName === 'string') inst.toneName = s.toneName.slice(0, 24);
   inst.edited = s.edited === true;
-  if (typeof s.group === 'string' && pl.groups.some(g => g.id === s.group)) inst.group = s.group;
+  // Alpha Juno presets were first called "T" (T-11); the synth shows "P-11".
+  const legacy = (g: string) => (id === 'alphajuno' && g === 'T' ? 'P' : g);
+  const group = typeof s.group === 'string' ? legacy(s.group) : '';
+  if (pl.groups.some(g => g.id === group)) inst.group = group;
   inst.bank = clampInt(s.bank, 1, pl.banks, 1);
   inst.number = clampInt(s.number, 1, pl.numbers, 1);
   inst.morphA = sanitizePatch(profile, s.morphA);
@@ -202,7 +205,9 @@ function sanitizeInstance(data: unknown): SynthInstance | null {
   if (typeof s.tones === 'object' && s.tones !== null) {
     for (const [loc, t] of Object.entries(s.tones as Record<string, unknown>).slice(0, 512)) {
       const patch = sanitizePatch(profile, t);
-      if (patch && loc.length <= 16) inst.tones[loc] = patch;
+      const [g, ...rest] = loc.split('-');
+      const key = rest.length ? [legacy(g), ...rest].join('-') : loc;
+      if (patch && key.length <= 16) inst.tones[key] = patch;
     }
   }
   return inst;
