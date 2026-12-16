@@ -162,7 +162,8 @@ UI, sender, library, morph and randomizer are generic.
 **Program / library / morph / random**
 - **PROGRAM**: LCD-style display (`location* NAME`, `*` = edited) and a
   group / BANK / NUMBER selector shaped by the profile (keys wrap at 8);
-  a NUMBER press sends the program select messages. After it, profiles
+  a NUMBER press sends the program select messages, and so does a BANK
+  press (that bank at the current NUMBER, like the synths' own panels). After it, profiles
   with a dump request ask the synth for the new tone (needs MIDI IN).
   Profiles without one use **learned tones**: every whole tone the synth
   sends within 1 s of its own Program Change (either order) is stored per

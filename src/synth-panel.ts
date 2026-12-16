@@ -442,10 +442,11 @@ export class SynthRack {
       }
       return { rows, btns };
     };
+    // A BANK press selects that bank's program at the current NUMBER at once
+    // (like the synths' own panels), so the display and faders follow.
     const banks = keyRows(pl.bankLabel, pl.banks, pl.bankNames, i => {
       this.inst.bank = i;
-      this.refreshProgram();
-      this.onChange();
+      this.selectProgram(this.inst.number);
     });
     const nums = keyRows(pl.numberLabel, pl.numbers, undefined, i => this.selectProgram(i));
     this.bankBtns = banks.btns;
